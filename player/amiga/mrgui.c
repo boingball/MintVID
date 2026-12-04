@@ -366,9 +366,20 @@ static struct Task *find_player(void)
  * mrberry, sits beside MintVID (see docs/EXTERNAL_PLAYER.md). */
 #define MR_PISTORM_PLAYER "mrberry"
 
+/* ...and only on a PiStorm: Emu68 (the PiStorm's 68k) publishes
+ * devicetree.resource, which no real 68k Amiga or UAE has.  Without this the
+ * PiStorm modes showed on every machine the release was unpacked on. */
+static int running_on_pistorm(void)
+{
+    return OpenResource((CONST_STRPTR)"devicetree.resource") != NULL;
+}
+
 static int pistorm_player_available(void)
 {
-    BPTR lock = Lock((CONST_STRPTR)"PROGDIR:" MR_PISTORM_PLAYER, ACCESS_READ);
+    BPTR lock;
+
+    if (!running_on_pistorm()) return 0;
+    lock = Lock((CONST_STRPTR)"PROGDIR:" MR_PISTORM_PLAYER, ACCESS_READ);
     if (!lock) return 0;
     UnLock(lock);
     return 1;

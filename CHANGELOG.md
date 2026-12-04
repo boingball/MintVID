@@ -1,5 +1,14 @@
 # MintVID changelog
 
+## Unreleased
+
+### Fixed
+
+- **The PiStorm display modes only show on a PiStorm.** They were offered
+  whenever `mrberry` sat beside MintVID, so every machine the release was
+  unpacked on (a real 68030, UAE) listed them. Both GUIs now also check for
+  Emu68's `devicetree.resource`.
+
 ## 1.5.0 - 2026-11-12
 
 ### Added
