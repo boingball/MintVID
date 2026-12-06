@@ -277,6 +277,7 @@ track, subtitles).
 | AVI, QuickTime MOV/MP4, Matroska/MKV and MPEG-TS/M2TS demuxers | ✅ packet-streamed from disk or HTTP(S); no whole-file allocation |
 | HTTP/HTTPS URL input | ✅ redirects, byte-range seeking and 256 KiB rewind cache |
 | Public YouTube URLs | ✅ live HLS plus experimental muxed 360p/720p H.264/AAC playback for compatible uploads |
+| Twitch live channels | 🧪 experimental: `https://www.twitch.tv/<channel>` plays the live HLS stream, in software or with PiStorm VideoCore decoding |
 | YouTube search | ✅ no-key ReAction and OS 3.0 GadTools browsers; All/Videos/Live/Shorts/Hashtags modes and native playback handoff |
 | Cinepak (CVID) decoder | ✅ ffmpeg-validated (AVI + MOV) |
 | Microsoft Video 1 — MSVC/CRAM AVI | ✅ native 8/16-bit RGB24 decoder; compatible WHAM streams accepted |
@@ -393,6 +394,9 @@ mrplay --user-agent "Mozilla/5.0" --referer "https://example.net/" \
   "https://example.net/live/master.m3u8"
 mrplay --hls-max-width=640 --hls-max-height=360 \
   "https://www.youtube.com/watch?v=LIVE_STREAM_ID"
+mrplay --hls-max-width=320 --hls-max-height=180 \
+  "https://www.twitch.tv/CHANNEL"          # Twitch live (experimental)
+mrberry "https://www.twitch.tv/CHANNEL"    # the same, on a PiStorm's VideoCore
 mrplay --fast-buffer=8 "DH0:Videos/movie.avi"
 mrplay --no-videocore "DH0:Videos/movie.mp4"
 mrplay --audio-out=ahi --ahi-unit=1 "DH0:Videos/movie.mp4"

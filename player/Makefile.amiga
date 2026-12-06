@@ -92,7 +92,7 @@ LIBMPEG2_SRC = $(LIBMPEG2_ROOT)/libmpeg2/alloc.c \
                $(LIBMPEG2_ROOT)/libmpeg2/motion_comp_swar.c \
                $(LIBMPEG2_ROOT)/libmpeg2/slice.c
 CORE  = core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
-        core/mr_youtube.c core/mr_avc.c core/mr_hwdec.c \
+        core/mr_youtube.c core/mr_twitch.c core/mr_avc.c core/mr_hwdec.c \
         core/mr_demux.c core/mr_latm.c core/mr_mkv.c core/mr_avi.c core/mr_mov.c \
         core/mr_ts.c core/mr_ps.c \
         core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c \
@@ -131,18 +131,18 @@ GUI_MENU = amiga/mr_gui_menu.c
 GUI   = amiga/mrgui.c amiga/mr_akiko.c amiga/mr_ahi.c $(GUI_MENU) core/mr_play_options.c
 IPTVGUI = amiga/iptv_reaction.c iptv/mr_iptv.c iptv/mr_iptv_json.c \
           iptv/mr_iptv_m3u.c iptv/mr_iptv_streaming.c \
-          core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c \
+          core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c \
           core/mr_play_options.c $(GUI_MENU)
 YTGUI = amiga/youtube_reaction.c youtube/mr_youtube_search.c \
-        core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c \
+        core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c \
         core/mr_play_options.c $(GUI_MENU)
 GUI_GT = amiga/mrgui_gadtools.c amiga/mr_akiko.c amiga/mr_ahi.c $(GUI_MENU) core/mr_play_options.c
 IPTVGUI_GT = amiga/iptv_gadtools.c iptv/mr_iptv.c iptv/mr_iptv_json.c \
              iptv/mr_iptv_m3u.c iptv/mr_iptv_streaming.c \
-             core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c \
+             core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c \
              core/mr_play_options.c $(GUI_MENU)
 YTGUI_GT = amiga/youtube_gadtools.c youtube/mr_youtube_search.c \
-           core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c \
+           core/mr_source.c core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c \
            core/mr_play_options.c $(GUI_MENU)
 MINTAMP_ROOT ?= vendor/MintAMP
 

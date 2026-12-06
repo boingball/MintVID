@@ -77,7 +77,7 @@ $CC -O2 -std=c99 -m$CPU -noixemul -fomit-frame-pointer -Wall -Wextra \
   core/mr_demux.c core/mr_mkv.c core/mr_mov.c core/mr_ts.c core/mr_ps.c \
   core/mr_avi.c core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c \
   core/mr_source.c core/mr_latm.c core/mr_mpeg4.c core/mr_rawvideo.c core/mr_yuv.c \
-  core/mr_http.c core/mr_hls.c core/mr_youtube.c amiga/hls_fetch.c \
+  core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c amiga/hls_fetch.c \
   $AUDIO_OBJS \
   -noixemul
 echo "mrberry: $OUT/mrberry"

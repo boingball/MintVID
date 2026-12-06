@@ -10,6 +10,7 @@
 #include "../core/mr_source.h"
 #include "../core/mr_http.h"
 #include "../core/mr_youtube.h"
+#include "../core/mr_twitch.h"
 #include "../core/mr_hls.h"
 #include "hls_fetch.h"
 #include "mr_tls_pref.h"
@@ -2520,6 +2521,18 @@ static mr_demux *mrb_open_url_inner(const char *url)
         printf("YouTube: %s\n",
                kind == MR_YOUTUBE_MEDIA_HLS ? "live HLS" :
                kind == MR_YOUTUBE_MEDIA_HLS_VOD ? "recorded HLS" : "progressive MP4");
+    } else if (mr_twitch_is_url(url)) {
+        p06_status_write(P06_STATE_OPENING, mrb_codec_label,
+                         "Resolving Twitch channel...");
+        if (!mr_twitch_http_options_init(&opts, &base) ||
+            !mr_twitch_resolve(url, &opts, media, sizeof media)) {
+            printf("Twitch: %s\n", mr_source_last_error());
+            hls_fetch_stop();
+            return NULL;
+        }
+        path = media;
+        use = &opts;
+        printf("Twitch: live HLS (experimental)\n");
     } else {
         opts = base;
         use = &opts;

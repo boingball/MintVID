@@ -50,6 +50,9 @@ typedef struct mr_http_options {
      * response to about playback speed when the URL's n= challenge is not
      * solved; every new request starts at full speed. Zero: one response. */
     size_t range_chunk_bytes;
+    /* Sent as "Client-ID:" when set (Twitch's public player API). Empty:
+     * no such header, as before. */
+    char client_id[64];
 } mr_http_options;
 
 int mr_http_options_init(mr_http_options *options, const char *user_agent,

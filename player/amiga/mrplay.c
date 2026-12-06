@@ -17,6 +17,7 @@
 #include "../core/mr_hls.h"
 #include "../core/mr_http.h"
 #include "../core/mr_youtube.h"
+#include "../core/mr_twitch.h"
 #include "hls_fetch.h"
 #include "../core/mr_codec.h"
 #include "../core/mr_cinepak.h"
@@ -2488,6 +2489,10 @@ int main(int argc, char **argv)
     const char *user_agent = NULL;
     const char *referer = NULL;
     char youtube_media[MR_HTTP_URL_MAX];
+    static char twitch_media[MR_HTTP_URL_MAX];
+    /* What logs show for the media: a Twitch playlist URL is signed with
+     * a token that carries the viewer's IP, so the channel URL instead. */
+    const char *shown_path = NULL;
     char video_description[96], audio_description[96];
     char playing_detail[MR_PLAYER_STATUS_TEXT_MAX];
     mr_youtube_media_kind youtube_kind = MR_YOUTUBE_MEDIA_NONE;
@@ -2884,6 +2889,31 @@ int main(int argc, char **argv)
             printf("YouTube: source client %s\n",
                    mr_youtube_last_client());
     }
+    if (mr_twitch_is_url(media_path)) {
+        /* Experimental: a live channel's signed HLS playlist; from here
+         * on it is an ordinary live HLS session (quality limits kept). */
+        mr_http_options twitch_options;
+        printf("Twitch: resolving...\n");
+        player_status(MR_PLAYER_STATE_OPENING, "",
+                      "Resolving Twitch channel...");
+        if (!mr_twitch_http_options_init(&twitch_options,
+                                         have_http_options ? &http_options : NULL) ||
+            !mr_twitch_resolve(media_path, &twitch_options, twitch_media,
+                               sizeof twitch_media)) {
+            char reason[MR_PLAYER_STATUS_TEXT_MAX];
+            const char *why = mr_source_last_error();
+            printf("cannot resolve Twitch channel: %s\n", why);
+            snprintf(reason, sizeof reason, "%s", why);
+            player_status(MR_PLAYER_STATE_UNSUPPORTED, "", reason);
+            status_hold();
+            return mrplay_exit(10);
+        }
+        http_options = twitch_options;
+        have_http_options = 1;
+        shown_path = media_path;
+        media_path = twitch_media;
+        printf("Twitch: live HLS playlist found (experimental)\n");
+    }
     /* Resolution (if any) is done, so we now know definitively whether this
      * session is HLS. If it is not, the worker started above (for "any
      * URL", before we could know) is not actually going to be used: stop it
@@ -2915,7 +2945,7 @@ int main(int argc, char **argv)
                    free_fast_before / (1024UL * 1024UL));
     }
 
-    printf("mrplay: opening %s\n", media_path);
+    printf("mrplay: opening %s\n", shown_path ? shown_path : media_path);
     player_status(MR_PLAYER_STATE_OPENING, "", "Connecting to stream...");
     /* --live-diag reuses mr_hls.c's existing g_verbose-gated segment-open
      * prints (see open_seg()'s "opening segment N of M" / "ready" / "open
@@ -3137,7 +3167,8 @@ int main(int argc, char **argv)
         h264_pipeline_checkpoint_player("decoder-open", 0, 0);
 
     printf("media: file=%s, container=%s, video=%s (%c%c%c%c), "
-           "%dx%d, %lu.%03lu fps\n", media_path, mr_demux_container_name(dx),
+           "%dx%d, %lu.%03lu fps\n", shown_path ? shown_path : media_path,
+           mr_demux_container_name(dx),
            codec->name, (int)(vi->fourcc & 255), (int)((vi->fourcc >> 8) & 255),
            (int)((vi->fourcc >> 16) & 255), (int)((vi->fourcc >> 24) & 255),
            vi->width, vi->height,
