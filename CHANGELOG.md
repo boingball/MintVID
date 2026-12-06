@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- **Twitch live channels (experimental).** Give MintVID a channel address,
+  `https://www.twitch.tv/<channel>`, from the Shell or the IPTV
+  controller's Open URL. It asks Twitch for a playback token as Twitch's
+  own web player does, then plays the channel's live HLS stream (H.264 and
+  AAC) like any other: in software at 160p or 360p on a 68030 or 68060
+  (`--hls-max-width`/`--hls-max-height` pick the quality), or decoded by the
+  VideoCore through `mrberry` on a PiStorm, up to 720p. Live channels
+  only; no recordings, clips or chat. It uses Twitch's web player API
+  rather than an official one, so Twitch may break it without notice.
+
 ### Fixed
 
 - **The PiStorm display modes only show on a PiStorm.** They were offered

@@ -364,6 +364,13 @@ static int format_option_headers(const http_source *h, char *out, size_t cap)
                      ua, h->options.referer);
     else
         n = snprintf(out, cap, "User-Agent: %s\r\n", ua);
+    if (n > 0 && (size_t)n < cap && h->options.client_id[0] &&
+        !strpbrk(h->options.client_id, "\r\n")) {
+        int m = snprintf(out + n, cap - (size_t)n, "Client-ID: %s\r\n",
+                         h->options.client_id);
+        if (m <= 0 || (size_t)m >= cap - (size_t)n) return 0;
+        n += m;
+    }
     return n > 0 && (size_t)n < cap;
 }
 
@@ -1468,7 +1475,7 @@ static int probe_request_length(http_source *h, const char *method,
     int redirects;
     for (redirects = 0; redirects <= HTTP_REDIRECT_MAX; redirects++) {
         http_url *url = &h->parsed_url;
-        char option_headers[MR_HTTP_USER_AGENT_MAX + MR_HTTP_REFERER_MAX + 40];
+        char option_headers[MR_HTTP_USER_AGENT_MAX + MR_HTTP_REFERER_MAX + 120];
         char host_header[HTTP_HOST_MAX + 16];
         char content_length[64], content_range[128];
         size_t header_len, length = 0;
@@ -1570,7 +1577,7 @@ static int begin_response(http_source *h, size_t offset)
     int redirects;
     for (redirects = 0; redirects <= HTTP_REDIRECT_MAX; redirects++) {
         http_url *url = &h->parsed_url;
-        char option_headers[MR_HTTP_USER_AGENT_MAX + MR_HTTP_REFERER_MAX + 40];
+        char option_headers[MR_HTTP_USER_AGENT_MAX + MR_HTTP_REFERER_MAX + 120];
         char host_header[HTTP_HOST_MAX + 16];
         char range_header[64];
         char content_length[64], content_range[128], transfer[64];
@@ -1788,7 +1795,7 @@ static int begin_json_post_response(http_source *h, const char *json)
     }
     for (redirects = 0; redirects <= HTTP_REDIRECT_MAX; redirects++) {
         http_url *url = &h->parsed_url;
-        char option_headers[MR_HTTP_USER_AGENT_MAX + MR_HTTP_REFERER_MAX + 40];
+        char option_headers[MR_HTTP_USER_AGENT_MAX + MR_HTTP_REFERER_MAX + 120];
         char host_header[HTTP_HOST_MAX + 16];
         char content_length[64], transfer[64];
         size_t header_len, response_len = 0;
@@ -2194,6 +2201,8 @@ mr_source *mr_http_source_open_ex(const char *url,
         return NULL;
     }
     if (options) {
+        memcpy(h->options.client_id, options->client_id,
+               sizeof h->options.client_id);
         h->options.hls_low = options->hls_low;
         h->options.hls_live_start_segments =
             options->hls_live_start_segments;
@@ -2279,6 +2288,8 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
     if (options) {
         if (!mr_http_options_init(&h->options, options->user_agent,
                                   options->referer)) goto done;
+        memcpy(h->options.client_id, options->client_id,
+               sizeof h->options.client_id);
     }
     fetch_start = clock();
     if (!platform_open(h)) goto done;
@@ -2418,6 +2429,9 @@ int mr_http_post_json_direct(const char *url, const mr_http_options *options,
     memcpy(h->url, url, strlen(url) + 1);
     if (options && !mr_http_options_init(&h->options, options->user_agent,
                                          options->referer)) goto done;
+    if (options)
+        memcpy(h->options.client_id, options->client_id,
+               sizeof h->options.client_id);
     if (!platform_open(h) || !begin_json_post_response(h, json)) goto done;
     if (h->response_left_known && h->response_left > max_size) {
         mr_source_set_error("HTTP JSON response exceeds size limit");

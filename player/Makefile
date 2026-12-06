@@ -32,7 +32,7 @@ CFLAGS  += -DMR_HAVE_H264 $(LIBAVC_FLAGS) $(LIBAVC_GCC_FLAGS) \
            -Wno-sign-compare \
            -Wno-implicit-fallthrough -Wno-maybe-uninitialized -Wno-type-limits
 CORE     = core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
-           core/mr_youtube.c \
+           core/mr_youtube.c core/mr_twitch.c \
            core/mr_demux.c core/mr_latm.c core/mr_mkv.c core/mr_avi.c core/mr_mov.c \
            core/mr_ts.c core/mr_ps.c \
            core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c \
@@ -454,23 +454,28 @@ mr_iptv_check: tests/mr_iptv_check.c iptv/mr_iptv.c iptv/mr_iptv_json.c \
 	    iptv/mr_iptv_json.c iptv/mr_iptv_m3u.c iptv/mr_iptv_streaming.c \
 	    core/mr_play_options.c
 
-mr_youtube_check: tests/mr_youtube_check.c core/mr_youtube.c core/mr_http.c \
+mr_twitch_check: tests/mr_twitch_check.c core/mr_twitch.c core/mr_twitch.h core/mr_http.c \
+                 core/mr_source.c core/mr_hls.c core/mr_youtube.c
+	$(CC) $(CFLAGS) -o $@ tests/mr_twitch_check.c core/mr_twitch.c core/mr_youtube.c \
+	    core/mr_http.c core/mr_source.c core/mr_hls.c
+
+mr_youtube_check: tests/mr_youtube_check.c core/mr_youtube.c core/mr_twitch.c core/mr_http.c \
                   core/mr_source.c core/mr_hls.c core/mr_youtube.h
-	$(CC) $(CFLAGS) -o $@ tests/mr_youtube_check.c core/mr_youtube.c \
+	$(CC) $(CFLAGS) -o $@ tests/mr_youtube_check.c core/mr_youtube.c core/mr_twitch.c \
 	    core/mr_http.c core/mr_source.c core/mr_hls.c
 
 mr_bench_parse_check: tests/mr_bench_parse_check.c amiga/mr_bench_parse.h
 	$(CC) $(CFLAGS) -o $@ tests/mr_bench_parse_check.c
 
 mr_hls_override_check: tests/mr_hls_override_check.c core/mr_hls.c \
-                       core/mr_http.c core/mr_source.c core/mr_youtube.c
+                       core/mr_http.c core/mr_source.c core/mr_youtube.c core/mr_twitch.c
 	$(CC) $(CFLAGS) -o $@ tests/mr_hls_override_check.c core/mr_hls.c \
-	    core/mr_http.c core/mr_source.c core/mr_youtube.c
+	    core/mr_http.c core/mr_source.c core/mr_youtube.c core/mr_twitch.c
 
 mr_source_buffer_check: tests/mr_source_buffer_check.c core/mr_source.c \
-                        core/mr_http.c core/mr_hls.c core/mr_youtube.c
+                        core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c
 	$(CC) $(CFLAGS) -o $@ tests/mr_source_buffer_check.c core/mr_source.c \
-	    core/mr_http.c core/mr_hls.c core/mr_youtube.c
+	    core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c
 
 mr_youtube_search_check: tests/mr_youtube_search_check.c \
                          youtube/mr_youtube_search.c \
@@ -478,10 +483,11 @@ mr_youtube_search_check: tests/mr_youtube_search_check.c \
 	$(CC) $(CFLAGS) -o $@ tests/mr_youtube_search_check.c \
 	    youtube/mr_youtube_search.c
 
-check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_registry_check mr_codec_fallback_check mr_avc_check mr_hwdec_check mr_scale_check mr_yuv_check mr_rgb565_check mr_c2p_check mr_ham_check mr_dither_check mr_yuv_dither_check mr_yuv_planar_queue_check mr_yuv_ham_check mr_mpeg1_probe_check mr_mpeg1_timing_check mr_mpeg1_audio_time_check mr_mpeg2_yuv_check mr_mpeg2_mc_check mr_mpeg2_idct_check mr_mpeg2_bskip_check mr_h264_smoosh_check mr_ps_check mr_ps_pts_check mr_ts_mp2_check mr_ts_video_pes_check mr_mkv_check mr_mkv_seek_check mr_mov_seek_check mr_legacy_video_check mr_cinepak_indexed_check mr_msvideo1_indexed_check mr_rawvideo_check mr_pcm_u8_check mr_audio_rate_check mr_aspect_check mr_media_clock_check mr_micro_rescue_check mr_muldiv64_check mr_ih264_divmod_check mr_h264_m68k_check mr_h264_mc_degrade_check mr_iptv_check mr_youtube_check mr_youtube_search_check mr_hls_override_check mr_source_buffer_check mr_bench_parse_check
+check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_registry_check mr_codec_fallback_check mr_avc_check mr_hwdec_check mr_scale_check mr_yuv_check mr_rgb565_check mr_c2p_check mr_ham_check mr_dither_check mr_yuv_dither_check mr_yuv_planar_queue_check mr_yuv_ham_check mr_mpeg1_probe_check mr_mpeg1_timing_check mr_mpeg1_audio_time_check mr_mpeg2_yuv_check mr_mpeg2_mc_check mr_mpeg2_idct_check mr_mpeg2_bskip_check mr_h264_smoosh_check mr_ps_check mr_ps_pts_check mr_ts_mp2_check mr_ts_video_pes_check mr_mkv_check mr_mkv_seek_check mr_mov_seek_check mr_legacy_video_check mr_cinepak_indexed_check mr_msvideo1_indexed_check mr_rawvideo_check mr_pcm_u8_check mr_audio_rate_check mr_aspect_check mr_media_clock_check mr_micro_rescue_check mr_muldiv64_check mr_ih264_divmod_check mr_h264_m68k_check mr_h264_mc_degrade_check mr_iptv_check mr_youtube_check mr_twitch_check mr_youtube_search_check mr_hls_override_check mr_source_buffer_check mr_bench_parse_check
 	./mr_source_buffer_check
 	./mr_youtube_search_check
 	./mr_youtube_check
+	./mr_twitch_check
 	./mr_hls_override_check
 	./mr_bench_parse_check
 	./mr_iptv_check

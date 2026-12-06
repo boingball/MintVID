@@ -5,6 +5,7 @@
 #include "mr_hls.h"
 #include "mr_http.h"
 #include "mr_youtube.h"
+#include "mr_twitch.h"
 #include "mr_alloc.h"
 
 #include <stdio.h>
@@ -285,6 +286,15 @@ mr_source *mr_source_open_ex(const char *path,
             youtube_kind == MR_YOUTUBE_MEDIA_HLS_VOD)
             return mr_hls_source_open_ex(youtube_media, &youtube_options);
         return mr_http_source_open_ex(youtube_media, &youtube_options);
+    }
+    if (mr_twitch_is_url(path)) {
+        mr_http_options twitch_options;
+        static char twitch_media[MR_HTTP_URL_MAX];
+        if (!mr_twitch_http_options_init(&twitch_options, options) ||
+            !mr_twitch_resolve(path, &twitch_options, twitch_media,
+                               sizeof twitch_media))
+            return NULL;
+        return mr_hls_source_open_ex(twitch_media, &twitch_options);
     }
     if (mr_source_is_url(path))
         return mr_http_source_open_ex(path, options);
