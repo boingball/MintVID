@@ -28,7 +28,29 @@ See [README.md](../README.md), [DESIGN.md](../DESIGN.md) and the [legacy codec n
 4. The scheduler samples the audio device clock, holds that clock through short starvations, and drops late frames. H.264 can skip selected work ahead of conversion and presentation. The player's audio rescue prioritises input and decode that refill Paula/AHI buffers. Its behaviour is sensitive to packet layout and to long synchronous decode/read calls.
 5. Supported seeks reset the demux cursor, decoder, queues and clock origin. The control fix lets pause and seek reach the scheduler even when startup, refill, a stalled audio clock or video skipping leaves no due frame. Resume now retains the audio clock and moves the wall-clock anchor by the pause duration. In-flight audio can finish during pause. A seek entered while already paused still needs its own interaction design and test.
 
-On the first Workbench 68030 AGA baseline, the 25 fps 128x96 MPEG-1/MP2 sample decoded 23 frames and presented three during scheduled playback, with another two at EOF. It dropped 20. The timed loop took 6,461 ms, of which 2,464 ms were video decode and 2,759 ms audio decode. For this specific clip and configuration, replacing C2P alone would leave the two largest measured costs in place. The initial ROM-only runs stopped at an AmigaDOS request for the unassigned `T:` volume. Use the Workbench snapshot for the benchmark.
+The initial ROM-only runs stopped at an AmigaDOS request for the unassigned `T:` volume. Use the Workbench snapshot for the benchmark. The baseline matrix below used the factory 68030 and Kickstart 3.2.2 profile with Workbench, software host rendering, AGA and the graphics.library C2P mode.
+
+| 128×96 test clip | Loop ms | Video decode ms | Audio decode ms | Decoded / presented / dropped | EOF drain |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Cinepak AVI, 12 fps | 2,075 | 1,094 | 0 | 24 / 24 / 0 | 0 |
+| H.263 AVI, 12 fps | 7,291 | 5,988 | 0 | 24 / 24 / 0 | 0 |
+| H.264/AAC MKV, 12 fps | 3,974 | 1,430 | 1,237 | 11 / 6 / 14 | 4 |
+| MPEG-1/MP2 PS, 25 fps | 3,138 | 1,064 | 1,386 | 23 / 4 / 19 | 2 |
+| MPEG-2 TS, 25 fps | 3,990 | 3,248 | 0 | 48 / 4 / 44 | 2 |
+| WMV2 AVI, 12 fps | 10,072 | 8,822 | 0 | 24 / 24 / 0 | 0 |
+
+The H.264 drop counter can include access units skipped before a picture is decoded. The MPEG-1/MP2 clip's first run took 6,461 ms while the host was under concurrent build load. Both runs put MP2 decode ahead of video decode for that clip. The roughly twofold spread makes tightly paired replicate runs important before drawing playback performance conclusions from this profile.
+
+### RGB24 scale result
+
+Small RTG windows now reuse one table of horizontal byte offsets for each strip of four or more rows. The table is shared with the established wide-window implementation. A portable scalar fallback still covers other geometries. The independent centre-sample test includes odd source sizes, padded rows, and short final strips.
+
+| QEMU Linux-user CPU | 720×480 → 160×200 | 720×480 → 320×200 | 720×480 → 640×200 control |
+| --- | --- | --- | --- |
+| 68030 | 0.169732 → 0.109842 s (−35.3%) | 0.305332 → 0.199296 s (−34.7%) | 0.390391 → 0.394027 s |
+| 68040 | 0.169932 → 0.109457 s (−35.6%) | 0.306120 → 0.199276 s (−34.9%) | 0.395218 → 0.389341 s |
+
+Each cell is the median of five alternating runs of 400 frames in 16-row strips, with matching per-width output hashes. Compile `player/tools/bench_scale.c` and the revision's `player/core/mr_scale.c` with `m68k-linux-gnu-gcc -O2 -static -m68020-60 -Iplayer/core` and run `qemu-m68k -cpu m68030 ./bench-scale 320 400`. The QEMU process CPU times describe the scaler kernel. The 68060 Linux-user harness hit an illegal instruction in the baseline and supplies no result. Physical RTG measurements remain necessary.
 
 ## Optional hardware decoding and comparable players
 
