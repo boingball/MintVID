@@ -1730,22 +1730,31 @@ static int control_signal_event(amiga_display *disp)
     return MR_EV_NONE;
 }
 
+static int player_poll_event(amiga_display *disp)
+{
+    int ev = control_signal_event(disp);
+    if (ev == MR_EV_NONE) ev = display_poll_event(disp);
+    if (ev == MR_EV_VOLUME_UP) { apply_volume_step(8); return MR_EV_NONE; }
+    if (ev == MR_EV_VOLUME_DOWN) { apply_volume_step(-8); return MR_EV_NONE; }
+    return ev;
+}
+
 static int player_event(amiga_display *disp)
 {
-    int ev;
-    if (deferred_player_event != MR_EV_NONE) {
-        ev = deferred_player_event;
-        deferred_player_event = MR_EV_NONE;
-    } else {
-        ev = control_signal_event(disp);
-    }
-    if (ev == MR_EV_NONE) ev = display_poll_event(disp);
-    /* Volume is applied here, not returned to the many playback loops below -
-     * none of them need to know a volume key was pressed, only that nothing
-     * else happened this poll. */
-    if (ev == MR_EV_VOLUME_UP) { apply_volume_step(8); ev = MR_EV_NONE; }
-    else if (ev == MR_EV_VOLUME_DOWN) { apply_volume_step(-8); ev = MR_EV_NONE; }
-    return ev;
+    int ev = deferred_player_event;
+    deferred_player_event = MR_EV_NONE;
+    return ev == MR_EV_NONE ? player_poll_event(disp) : ev;
+}
+
+/* IO and refill loops may stop for quit, but only the playback scheduler
+ * consumes a pending pause or seek. Quit always takes precedence. */
+static int player_defer_event(amiga_display *disp)
+{
+    int ev = player_poll_event(disp);
+    if (ev != MR_EV_NONE &&
+        (deferred_player_event == MR_EV_NONE || ev == MR_EV_QUIT))
+        deferred_player_event = ev;
+    return deferred_player_event == MR_EV_QUIT;
 }
 
 /* Minimal service hook for the fetch worker during the very first HLS
@@ -1820,21 +1829,15 @@ static int service_player_during_io(void *opaque)
 {
     scheduler_trace *trace = (scheduler_trace *)opaque;
     amiga_display *disp;
-    int ev = MR_EV_NONE;
     if (FindTask(NULL) != g_main_task) return 0;
     disp = trace && trace->presenter ? trace->presenter->disp : NULL;
-    if (disp && (!trace->presenter || !trace->presenter->presenting)) {
-        ev = control_signal_event(disp);
-        if (ev == MR_EV_NONE) ev = display_poll_event(disp);
-        if (ev != MR_EV_NONE &&
-            (deferred_player_event == MR_EV_NONE || ev == MR_EV_QUIT))
-            deferred_player_event = ev;
-    }
+    if (disp && (!trace->presenter || !trace->presenter->presenting))
+        player_defer_event(disp);
     if (trace) {
         if (trace->audio) service_audio_for_display(trace);
         else if (trace->presenter) present_service_frame(trace->presenter);
     }
-    return ev == MR_EV_QUIT || deferred_player_event == MR_EV_QUIT;
+    return deferred_player_event == MR_EV_QUIT;
 }
 
 /* TS scanning and codec sub-calls accept a void service hook, unlike HTTP's
@@ -1887,7 +1890,7 @@ static int hls_wait_service(void *opaque, unsigned wait_ms)
     uint64_t begin = monotonic_us();
     uint64_t target = (uint64_t)wait_ms * 1000ULL;
     for (;;) {
-        if (disp && player_event(disp) == MR_EV_QUIT) return 1;
+        if (disp && player_defer_event(disp)) return 1;
         if (trace->audio) service_audio_for_display(trace);
         else if (trace->presenter) present_service_frame(trace->presenter);
         if (monotonic_us() - begin >= target) return 0;
@@ -3800,31 +3803,10 @@ int main(int argc, char **argv)
         uint64_t audio_media_clock_us = 0;
         uint64_t mono_media_clock_us = now - mono_base_us;
 
-        /* Input must stay live even when no frame is waiting to be shown.
-         * The presentation block below is the scheduler's normal event
-         * point, but it only runs with a queued, due frame - and Smoosh
-         * can legitimately keep the queue empty for a long stretch (every
-         * P picture dropped to protect audio on a long-GOP stream). A real
-         * A1200 YouTube session ended up exactly there: playback stalled
-         * and ESC was never read, although the mouse still moved. Read
-         * fresh input here with the same defer-and-let-the-scheduler-act
-         * rule service_player_during_io() uses, acting on quit at once.
-         * Not only when the queue is empty: a second retest still lost
-         * ESC, most likely with a frame queued whose deadline never
-         * arrives because the audio clock had stalled - the presentation
-         * block never runs then either. A queued event is handed to the
-         * presentation block first (player_event() drains
-         * deferred_player_event), so polling here too never loses one. */
+        /* Poll even with an empty queue or a stalled audio clock. */
         if (disp && now - last_idle_poll_us >= IDLE_EVENT_POLL_US) {
-            int ev = control_signal_event(disp);
             last_idle_poll_us = now;
-            if (ev == MR_EV_NONE) ev = display_poll_event(disp);
-            if (ev == MR_EV_VOLUME_UP) { apply_volume_step(8); ev = MR_EV_NONE; }
-            else if (ev == MR_EV_VOLUME_DOWN) { apply_volume_step(-8); ev = MR_EV_NONE; }
-            if (ev != MR_EV_NONE &&
-                (deferred_player_event == MR_EV_NONE || ev == MR_EV_QUIT))
-                deferred_player_event = ev;
-            if (deferred_player_event == MR_EV_QUIT) { quit = 1; break; }
+            if (player_defer_event(disp)) { quit = 1; break; }
         }
         /* A converting decoder writes what the display shows. After a
          * window resize or a fullscreen toggle it is asked again: for the
@@ -3955,19 +3937,19 @@ int main(int argc, char **argv)
             const char *reason = NULL;
             uint64_t rescue_elapsed = now - rescue_started_us;
             mr_audio_diagnostics current_audio;
-            int ev = player_event(disp);
+            int quit_requested = player_defer_event(disp);
             memset(&current_audio, 0, sizeof current_audio);
             audio_diagnostics(audio, &current_audio);
             if (audio_ms < rescue_min_buffer) rescue_min_buffer = audio_ms;
-            if (ev == MR_EV_QUIT) { quit = 1; break; }
-            if (ev == MR_EV_PAUSE) { paused = 1; reason = "limit"; }
+            if (quit_requested) { quit = 1; break; }
             if (rescue_episode_audio && current_audio.active_requests == 2 &&
                 audio_ms >= AUDIO_RESCUE_ENTRY_MS) {
                 reason = "audio"; stats.rescue_exit_target++;
             } else if (audio_ms >= AUDIO_RESCUE_TARGET_MS) {
                 reason = "target"; stats.rescue_exit_target++;
             } else if (rescue_episode_packets >= AUDIO_RESCUE_MAX_PACKETS ||
-                       rescue_elapsed >= AUDIO_RESCUE_MAX_US || paused) {
+                       rescue_elapsed >= AUDIO_RESCUE_MAX_US ||
+                       deferred_player_event == MR_EV_PAUSE) {
                 reason = "limit"; stats.rescue_exit_limit++;
             } else if (input_eof) {
                 reason = "eof"; stats.rescue_exit_eof++;
@@ -4066,7 +4048,8 @@ int main(int argc, char **argv)
          * live edge. Opt-in, network-only; the trigger sits far above the ~1 s
          * lag ordinary boundary stalls produce, so it never fires in normal
          * playback. have_deadline guarantees both clocks are valid here. */
-        if (live_resync && network_source && audio && have_deadline &&
+        if (deferred_player_event == MR_EV_NONE &&
+            live_resync && network_source && audio && have_deadline &&
             mono_media_clock_us >
                 audio_media_clock_us + (uint64_t)LIVE_RESYNC_BEHIND_US) {
             uint64_t behind = mono_media_clock_us - audio_media_clock_us;
@@ -4090,7 +4073,7 @@ int main(int argc, char **argv)
             for (;;) {
                 uint64_t r0, rdt;
                 mr_status ns;
-                if (player_event(disp) == MR_EV_QUIT) { quit = 1; break; }
+                if (player_defer_event(disp)) { quit = 1; break; }
                 r0 = monotonic_us();
                 ns = mr_demux_next_packet(dx, &pkt);
                 rdt = monotonic_us() - r0;
@@ -4146,8 +4129,8 @@ int main(int argc, char **argv)
          * of whether a rescue is concurrently in flight, and RTG/CGX blits
          * do not contend with Paula's audio DMA the way a custom-chip
          * blitter would, so there is no hardware reason to hold it back. */
-        if (have_deadline &&
-            late_us >= -(int64_t)PRESENTATION_GUARD_US) {
+        if (deferred_player_event != MR_EV_NONE ||
+            (have_deadline && late_us >= -(int64_t)PRESENTATION_GUARD_US)) {
             int ev;
             trace_phase(&trace, "event-processing");
             ev = player_event(disp);
@@ -4170,9 +4153,13 @@ int main(int argc, char **argv)
                  * of at 0. Network sources fall through to the old
                  * fast-forward toggle below; they have no keyframe index. */
                 uint64_t out_us;
-                int64_t cur_pts_us = front ? (int64_t)front->pts_us
-                                    : last_seek_pts_us >= 0 ? last_seek_pts_us
-                                    : (have_deadline ? (int64_t)master_clock_us : 0);
+                int64_t cur_pts_us = last_seek_pts_us >= 0 ? last_seek_pts_us : 0;
+                if (front) cur_pts_us = (int64_t)front->pts_us;
+                else if (audio && (playback_started || audio_early))
+                    cur_pts_us = (int64_t)current_media_clock_us(
+                        &mc, 1, audio_starved(audio), audio_elapsed_us(audio), 0);
+                else if (playback_started)
+                    cur_pts_us = (int64_t)mono_media_clock_us;
                 int64_t target_us = cur_pts_us +
                     (ev == MR_EV_SEEK_FWD ? MR_SEEK_STEP_US : -MR_SEEK_STEP_US);
                 if (target_us < 0) target_us = 0;
@@ -4251,26 +4238,24 @@ int main(int argc, char **argv)
                        (long long)target_us);
                 display_set_status(disp, "Seek failed");
             } else if (ev == MR_EV_SEEK_FWD) fast_forward = !fast_forward;
-            while (paused && !quit) {
-                ev = player_event(disp);
-                if (ev == MR_EV_QUIT) quit = 1;
-                else if (ev == MR_EV_PAUSE) {
-                    paused = 0; mono_base_us = monotonic_us() - front->pts_us;
-                    if (audio) {
-                        media_clock_rebase(&mc, audio_elapsed_us(audio),
-                                           front->pts_us);
-                        stats.timing_rebases++;
-                        audio_set_running(audio, 1);
-                    }
+            if (paused) {
+                uint64_t paused_at = monotonic_us();
+                if (want_time) printf("playback: paused (queued video=%d)\n", qcount);
+                while (paused && !quit) {
+                    ev = player_event(disp);
+                    if (ev == MR_EV_QUIT) quit = 1;
+                    else if (ev == MR_EV_PAUSE) paused = 0;
+                    else Delay(1);
                 }
-                {
-                    uint64_t delay_begin = monotonic_us();
-                    Delay(1);
-                    trace.delay_ticks = 1;
-                    trace.sleep_actual_us = monotonic_us() - delay_begin;
-                }
+                if (quit) break;
+                /* Keep the existing position. Paula/AHI may finish in-flight
+                 * buffers while paused, so retain their actual audio clock. */
+                if (mono_base_us) mono_base_us += monotonic_us() - paused_at;
+                if (audio && (playback_started || audio_early))
+                    audio_set_running(audio, 1);
+                if (want_time) printf("playback: resumed\n");
             }
-            if (quit) break;
+            if (!have_deadline) continue;
             now = monotonic_us();
             trace_phase(&trace, "deadline-drop");
             starved = audio ? audio_starved(audio) : 1;
@@ -4286,6 +4271,7 @@ int main(int argc, char **argv)
                 master_clock_us = mono_media_clock_us;
             }
             late_us = (int64_t)master_clock_us - (int64_t)front->pts_us;
+            if (late_us < -(int64_t)PRESENTATION_GUARD_US) continue;
             if (late_us > 0) stats.late++;
             stats.dropped_in_pass = 0;
             /* Select once per scheduler pass. Re-evaluate each newer queued
@@ -4574,7 +4560,7 @@ int main(int argc, char **argv)
             dx = NULL;
             for (tries = 0; tries < LIVE_RECONNECT_TRIES && !quit; tries++) {
                 int d;
-                if (player_event(disp) == MR_EV_QUIT) { quit = 1; break; }
+                if (player_defer_event(disp)) { quit = 1; break; }
                 if (want_time && !benchmark)
                     printf("live-reconnect: attempt %d/%d\n",
                            tries + 1, LIVE_RECONNECT_TRIES);
@@ -4584,7 +4570,7 @@ int main(int argc, char **argv)
                 /* Back off between attempts so a sustained outage is not hammered
                  * every half second; stay responsive to ESC throughout. */
                 for (d = 0; d < backoff && !quit; d++) {
-                    if (player_event(disp) == MR_EV_QUIT) { quit = 1; break; }
+                    if (player_defer_event(disp)) { quit = 1; break; }
                     if (audio) audio_service(audio);
                     Delay(2);
                 }
@@ -5542,8 +5528,7 @@ drain_decoded_output:
             if (wait_us > 20000) wait_us = 20000;
             paced_sleep(wait_us, &trace, &stats);
         } else {
-            int ev = player_event(disp);
-            if (ev == MR_EV_QUIT) quit = 1;
+            if (player_defer_event(disp)) quit = 1;
             {
                 uint64_t delay_begin = monotonic_us();
                 Delay(1);
