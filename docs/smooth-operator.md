@@ -4,7 +4,7 @@
 
 Baseline source is `37bdd542`, the Twitch GUI merge, with MintAMP `ad6f05f` and libavc `28825e1` pinned. The existing NAS baseline was built with the lab's Amiga GCC 13.2. Recent work already addressed HLS chunked reads, Twitch discovery, small Workbench screens, Emu68 cache coherency, the separate mrberry distribution and its local background reader. Keep the original checkout and build open work in a separate branch.
 
-[Issue #246](https://github.com/boingball/MintVID/issues/246) is the open report for a PiStorm A500 with a Pi 3A+ and a USB device attached through the experimental dwc2usb driver. The hang occurs at Connecting to stream. The report does not establish whether MintVID, the driver, or their interaction causes the freeze. It needs reproduction on that hardware with a controlled USB, driver and stream comparison.
+Issue #246 describes a PiStorm A500 with a Pi 3A+ freezing at Connecting to stream when a USB device is attached through the experimental dwc2usb driver. The reporter later confirmed the stream worked with berrypi3 and with USB disconnected. Local playback with the same hardware and driver remains a useful control. [GitHub issue #246](https://github.com/boingball/MintVID/issues/246) · [Reporter follow-up](https://github.com/boingball/MintVID/issues/246#issuecomment-6114510865)
 
 ## Capability inventory at the baseline
 
@@ -16,7 +16,7 @@ Baseline source is `37bdd542`, the Twitch GUI merge, with MintAMP `ad6f05f` and 
 | Displays | OCS/ECS chipset modes including EHB/HAM6 where supported, AGA including HAM8, laced and 2x options, CD32 Akiko C2P, Kalms C2P with a portable graphics.library path, ordinary CGX/P96 RTG, and optional P96 overlay. Backend and pixel-format support depend on the screen and driver. |
 | Networking | HTTP(S), redirects, byte ranges, a rewind cache, HLS live/VOD and variant selection, optional background read-ahead, IPTV directory and M3U handling, compatible public YouTube streams, and experimental Twitch. Direct MOV/AVI byte seeking needs a range-capable finite resource. Chunked TS can play sequentially. |
 | Controls | ReAction and GadTools frontends, keyboard play/pause/seek/quit, speed choices, preserved aspect for fitted output, resizable RTG windows, fullscreen, media metadata, playhead and last-used file drawer. Seek availability follows the demuxer and input indexing. CD32 Akiko is the C2P processor. Controller navigation is a separate item. |
-| CPU tiers | Distributed 68030, 68040 and 68060 builds. The OS 3.0 UI path uses GadTools. A stock 68000 or stock CD32 is outside the tested package envelope. A dedicated 68020 package requires an instruction audit, memory checks and playback measurements. |
+| CPU tiers | The baseline distributes 68030, 68040 and 68060 builds. The OS 3.0 UI path uses GadTools. The Testing candidate adds an optional 68020 drawer for expanded machines. Stock 68000 and 2 MB systems are outside that footprint. |
 
 See [README.md](../README.md), [DESIGN.md](../DESIGN.md) and the [legacy codec notes](../README.md#vlc-era-video-compatibility-wave-1) for per-format limits.
 
@@ -52,6 +52,21 @@ Small RTG windows now reuse one table of horizontal byte offsets for each strip 
 
 Each cell is the median of five alternating runs of 400 frames in 16-row strips, with matching per-width output hashes. Compile `player/tools/bench_scale.c` and the revision's `player/core/mr_scale.c` with `m68k-linux-gnu-gcc -O2 -static -m68020-60 -Iplayer/core` and run `qemu-m68k -cpu m68030 ./bench-scale 320 400`. The QEMU process CPU times describe the scaler kernel. The 68060 Linux-user harness hit an illegal instruction in the baseline and supplies no result. Physical RTG measurements remain necessary.
 
+### Workbench and ROM validation
+
+| Factory configuration | Result |
+| --- | --- |
+| A1200/030 with Workbench 3.2.2.1 | Baseline six-codec matrix passed. Publisher Workbench GUI smoke passed for the first Testing package. |
+| A4000/040, AGA, H.264/AAC | Pause while the queue was empty, resume, indexed right-arrow seek and Escape passed. First picture took 3,666 ms, seek to picture took 1,241 ms and Paula recorded 33 starvations in the run with scripted controls. |
+| A4000/040, Picasso96 | Cinepak displayed all 24 frames in P96 fullscreen. The initial default-window run selected AGA because the Workbench public screen did not provide the required RTG mode. |
+| A1200/060, HAM6 | Cinepak displayed all 24 frames using the Kalms HAM6 path. This profile does not model a physical 50 MHz board. |
+| A1200/68EC020, Kickstart 3.2.2, 8 MB Fast RAM | Cinepak displayed all 24 frames on the ROM-only boot. The player's chipset capabilities reported ECS-compatible 5-plane output in this environment. `--info` correctly probed the MKV fixture without opening a display. |
+| CD32/68EC020, Kickstart 3.1, 8 MB Fast RAM | Cinepak displayed all 24 frames via Akiko when the Shell supplied a 320,000-byte stack. The default-stack attempt stalled before the timer diagnostic. Start with `Stack 320000` on the older Shell. The GadTools launcher already supplies that stack size. |
+| Stock 2 MB A1200 and ECS 68000 | AmigaDOS reported insufficient memory before entering the executable. This is an OS loader result. The CPU requirement for that executable is 68020 or newer. |
+| Corrupt AVI and truncated MKV | Both returned code 10 to the Shell without a crash or stuck requester. |
+
+The 68020 compiler target selects the existing baseline C2P kernel and assembles it with `-m68020`. The ROM-only player's status port now works without an assigned `T:` snapshot directory. `--info` reports the registered decoder, video geometry, frame-rate fraction, audio rate and channel count, and seek availability. The existing September 2026 [physical 68060 at 50 MHz results](68060-50mhz-performance.md) remain the real-hardware baseline.
+
 ## Optional hardware decoding and comparable players
 
 - MintVID already opens `videocodec.library` on supported Pi 4/CM4 configurations with Emu68 and the VideoCore stack. The internal decoder supports hardware H.264 and MJPEG and can request native-size/format output, with software fallback at initial codec selection. The GUI checkbox and `--no-videocore` expose the override. A mid-stream hardware failure currently stops playback. A reliable fallback would need a known keyframe restart and fresh timing state. The bundled `mrberry` with `berryvp.library` is a separate playback path with its own constraints. [Emu68 documentation](https://pistorm.github.io/docs/emu68/) · [Emu68 driver stack](https://github.com/rondoval/emu68-driver-stack)
@@ -70,6 +85,8 @@ player/tools/factory_benchmark.sh candidate /path/to/new/mrplay a1200-030-ks322 
 
 Use matching tools, profiles and inputs for comparisons. `MINTVID_BACKEND` overrides the normal `--aga --c2p` arguments. Each run leaves JSON with app elapsed, stage timings, frame counts, launch phases and available memory and host resources. The new `--benchmark` lines include output rate, time from argument parsing to the first presented picture, Paula/AHI starvation counts and time from an accepted seek request to the next picture. The scheduler's elapsed and presentation counts exclude EOF drain. Keep those counts separate when reporting FPS. Host CPU usage and emulator RSS describe the lab host. They do not measure guest CPU utilisation or peak guest RAM. Flash/tone recordings are needed to measure A/V offset and drift.
 
+`player/tests/factory/playback-controls.input` reproduces the startup pause, resume and seek check against `seek-vbr.mkv --aga --c2p --benchmark --loop`. The host checks `make -C player check check-audio check-planar-modes` passed on the baseline, and the candidate scaler and planar checks passed after the change. The HTTP suite adds deterministic per-block delays to the existing interruption and HLS fixtures. It verified all 50 MPEG-2 reference frames across delayed chunking and a connection drop followed by a nonzero Range request. This test exercises the host HTTP library and demuxer. AmiSSL, audio continuity and reconnects on the Amiga client require separate validation.
+
 ## Physical hardware acceptance
 
 - Record the MintVID build ID, CPU and clock, chipset, Chip/Fast RAM, OS, storage, graphics card/P96 driver, screen depth and audio backend. Repeat comparison on the same configuration and source. Record Pi model, Emu68 and driver versions where applicable.
@@ -77,7 +94,7 @@ Use matching tools, profiles and inputs for comparisons. `MINTVID_BACKEND` overr
 - Run `seek-vbr.mkv` and the longer existing seek fixture. Test left/right, repeated seeks before refill completes, EOF and reopening the same file. Confirm the playhead moves and audio rejoins the picture.
 - Capture `sync.mpg` and `endurance.mpg` with video and Paula sound in the same recorder. Compare flash and tone near the beginning and end. Log audible cut-outs, actual offset, over-time drift and any underrun counters. Repeat with AHI on an installed unit.
 - Repeat on a real 040 and a real 060 at 50 MHz, first in AGA and then in RTG if fitted. Verify P96 overlay separately from ordinary RTG window/fullscreen, including resize and mode switching. Compare rendering cost at both small and large sizes.
-- Test a stock 68000 and stock 020 AGA/CD32 with a lower-CPU build once one is produced. Confirm the intended launch requirements without relying on an unsupported binary to self-guard. On an accelerated CD32, check Akiko detection and chipset output before testing controller input.
+- Try the 020 edition on a 68020 A1200 and CD32 with Fast RAM. Run `Stack 320000` if starting from a Kickstart 3.1 Shell. Record chipset detection, Akiko selection and actual available Chip/Fast RAM. Verify the desired launch policy for 68000 systems separately.
 - On a supported Pi 4/CM4, compare automatic VideoCore selection and `--no-videocore`, unsupported-format fallback, and local/HLS startup. In a separate Pi 3A+ session, reproduce issue #246 with and without the USB device and record which driver is active.
 - Repeatedly play and stop clean, truncated and corrupt input. Confirm Workbench stays responsive and memory returns close to its initial level. Repeat finite and live streams with timeouts and interruptions in a controlled fixture before relying on public endpoints.
 
