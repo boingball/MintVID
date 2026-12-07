@@ -189,10 +189,10 @@ void mr_scale_resize_rgb24_strip(const uint8_t *src, int w, int h,
         }
     }
 
-    /* 16-bit source byte offsets fit when w <= 21845 (3*w <= 65535).
-     * Restrict the table to real wide downscales: tiny and upscaled pictures
-     * keep the lower-stack, original per-pixel path. */
-    if (w > dst_w && h >= dst_h && dst_w >= 512 && w <= 21845) {
+    /* 16-bit offsets fit when w <= 21845 (3*w <= 65535). For small RTG
+     * windows, reuse the table only when there are several rows to sample. */
+    if (w > dst_w && h >= dst_h && w <= 21845 &&
+        (dst_w >= 512 || (dst_w >= 160 && rows >= 4))) {
         scale_down_rgb24_mapped(src, src_stride, dst, dst_w, dst_h,
                                 dst_stride, rows, xq, xr, sx0, xerr0,
                                 yq, yr, sy, yerr);

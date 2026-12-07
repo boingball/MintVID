@@ -20,7 +20,7 @@ static unsigned next_value(unsigned *state)
 static int check_strip_matches_full(int w, int h, int dst_w, int dst_h,
                                     int strip_rows, unsigned seed)
 {
-    int src_stride = w * 3, dst_stride = dst_w * 3;
+    int src_stride = w * 3 + 5, dst_stride = dst_w * 3 + 7;
     uint8_t *src = (uint8_t *)malloc((size_t)src_stride * h);
     uint8_t *full = (uint8_t *)malloc((size_t)dst_stride * dst_h);
     uint8_t *strip = (uint8_t *)malloc((size_t)dst_stride * strip_rows);
@@ -127,6 +127,8 @@ int main(void)
     failed |= !check_strip_matches_full(1280, 720, 1002, 564, 64, 6);
     failed |= !check_strip_matches_full(1026, 516, 513, 516, 64, 7);
     failed |= !check_strip_matches_full(1920, 1080, 640, 360, 64, 8);
+    failed |= !check_strip_matches_full(721, 481, 160, 193, 16, 9);
+    failed |= !check_strip_matches_full(721, 481, 321, 195, 16, 10);
 
     if (!failed) puts("scale checks passed");
     return failed;
