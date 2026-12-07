@@ -24,6 +24,9 @@
 
 ### Fixed
 
+- **HLS segments sent chunked with no length** now play from Twitch (some of
+  its edge servers do this).
+
 - **The PiStorm display modes only show on a PiStorm.** They were offered
   whenever `mrberry` sat beside MintVID, so every machine the release was
   unpacked on (a real 68030, UAE) listed them. Both GUIs now also check for
