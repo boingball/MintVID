@@ -226,6 +226,43 @@ void mr_scale_resize_rgb24_strip(const uint8_t *src, int w, int h,
     }
 }
 
+static void scale_down_u16_mapped(const uint8_t *src, int src_stride,
+                                  uint8_t *dst, int dst_w, int dst_h,
+                                  int dst_stride, int rows, int xq, int xr,
+                                  int sx0, int xerr0, int yq, int yr,
+                                  int sy0, int yerr0)
+{
+    uint16_t columns[512];
+    int x0 = 0, sx = sx0, xerr = xerr0;
+    while (x0 < dst_w) {
+        int count = dst_w - x0 < 512 ? dst_w - x0 : 512;
+        int x, y, sy = sy0, yerr = yerr0;
+        for (x = 0; x < count; ++x) {
+            columns[x] = (uint16_t)sx;
+            sx += xq;
+            xerr += xr;
+            if (xerr >= dst_w) {
+                xerr -= dst_w;
+                ++sx;
+            }
+        }
+        for (y = 0; y < rows; ++y) {
+            const uint16_t *sr = (const uint16_t *)(const void *)
+                                 (src + (size_t)sy * src_stride);
+            uint16_t *dr = (uint16_t *)(void *)(dst + (size_t)y * dst_stride) + x0;
+            for (x = 0; x < count; ++x)
+                dr[x] = sr[columns[x]];
+            sy += yq;
+            yerr += yr;
+            if (yerr >= dst_h) {
+                yerr -= dst_h;
+                ++sy;
+            }
+        }
+        x0 += count;
+    }
+}
+
 void mr_scale_resize_u16_strip(const uint8_t *src, int w, int h,
                                int src_stride, uint8_t *dst, int dst_w,
                                int dst_h, int dst_stride, int y0, int rows)
@@ -255,6 +292,12 @@ void mr_scale_resize_u16_strip(const uint8_t *src, int w, int h,
             yerr -= dst_h;
             sy++;
         }
+    }
+
+    if (w > dst_w && h >= dst_h && w <= 65536 && dst_w >= 160 && rows >= 4) {
+        scale_down_u16_mapped(src, src_stride, dst, dst_w, dst_h, dst_stride,
+                              rows, xq, xr, sx0, xerr0, yq, yr, sy, yerr);
+        return;
     }
 
     for (y = 0; y < rows; y++) {
