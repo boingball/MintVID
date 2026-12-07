@@ -4871,6 +4871,7 @@ int main(int argc, char **argv)
                 } else if (pkt.len) {
                     mr_status decode_status;
                     uint64_t decode_end;
+                    uint64_t packet_clock_us = mono_media_clock_us;
                     int skip_stale_output;
                     int skip_reason_queue_full = 0, skip_reason_pts_late = 0,
                         skip_reason_micro_rescue = 0;
@@ -4881,6 +4882,12 @@ int main(int argc, char **argv)
                             stats.max_video_run = video_run;
                     }
                     trace_phase(&trace, "h264-decode");
+                    /* A local file can run slower than wall time while
+                     * keeping its picture in sync with actual Paula/AHI
+                     * playback. Live streams also need a low wall-time lag. */
+                    if (playback_started && pkt.has_pts && audio && !network_source)
+                        packet_clock_us = have_deadline ? master_clock_us :
+                            media_clock_rescue_estimate(&mc, audio_elapsed_us(audio));
                     /* A frame decoded into a full queue is dropped (newest-out),
                      * so decode it reference-only: keep the reference chain
                      * intact without spending time producing RGB we discard.
@@ -4897,15 +4904,9 @@ int main(int argc, char **argv)
                      * result). Falling behind wall-clock by more than one
                      * frame period on this packet's own PTS is a second,
                      * independent signal of the same problem that doesn't
-                     * need the queue to be full first. mono_media_clock_us is
-                     * wall-clock elapsed since the mono_base_us anchor
-                     * established when playback_started first went true (see
-                     * below) - cheap, always up to date this iteration, and
-                     * safe to read again here, unlike current_media_clock_us()
-                     * (already called above when have_deadline was set: a
-                     * second call this iteration would spuriously re-enter/
-                     * exit clock-holdover). Gated on playback_started because
-                     * mono_base_us is meaningless before that anchor exists.
+                     * need the queue to be full first. packet_clock_us uses
+                     * played samples for local audio/video and the wall
+                     * anchor for live playback or video without audio.
                      * Must stay exactly the condition the queue-full check
                      * below uses too - skip_output with no matching drop
                      * would let a stale, un-converted RGB buffer (emit_rgb()
@@ -4978,7 +4979,7 @@ int main(int argc, char **argv)
                         playback_started && pkt.has_pts) {
                         int64_t adjusted_pkt_pts_us =
                             (int64_t)pkt.pts_us + container_pts_adjust_us;
-                        int64_t pkt_late_us = (int64_t)mono_media_clock_us -
+                        int64_t pkt_late_us = (int64_t)packet_clock_us -
                                               adjusted_pkt_pts_us;
                         mr_micro_rescue_result mrr = mr_micro_rescue_on_packet(
                             &micro_rescue, pkt_late_us, monotonic_us(),
@@ -5039,7 +5040,7 @@ int main(int argc, char **argv)
                         int queue_full = qcount >= video_cap;
                         int pts_late = !throughput_mode &&
                             playback_started && pkt.has_pts &&
-                            (int64_t)mono_media_clock_us -
+                            (int64_t)packet_clock_us -
                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                                 (int64_t)period_us;
                         int mrescue = micro_rescue.active != 0;
@@ -5100,7 +5101,7 @@ int main(int argc, char **argv)
                          (audio && audio_ms < AUDIO_RESCUE_ENTRY_MS));
                     smoosh_drop_req = smoosh_audio_drop ||
                         (smoosh_mode && playback_started && pkt.has_pts &&
-                         (int64_t)mono_media_clock_us -
+                         (int64_t)packet_clock_us -
                             ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                             (int64_t)period_us);
                     /* Never drop everything: if nothing has reached the
@@ -5126,7 +5127,7 @@ int main(int argc, char **argv)
                         if (!playback_started)
                             mpeg2_auto_late = 0;
                         else if (pkt.has_pts)
-                            mpeg2_auto_late = (int64_t)mono_media_clock_us -
+                            mpeg2_auto_late = (int64_t)packet_clock_us -
                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                                 (int64_t)period_us;
                         skip_b = mpeg2_auto_late || skip_stale_output ||
