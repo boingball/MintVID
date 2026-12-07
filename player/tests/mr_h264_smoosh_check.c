@@ -57,14 +57,15 @@ static void keep(decode_run *run, mr_decoder *dec)
 }
 
 /* 0 = full decode, 1 = keyframes, 2 = Smoosh, 3 = disposable B only. */
-static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
-                   decode_run *run)
+static void decode_from(const char *path, mr_h264_speed_mode speed, int drop_mode,
+                        uint64_t seek_us, decode_run *run)
 {
     mr_demux *dx = mr_demux_open_file(path);
     const mr_video_info *vi;
     mr_decoder dec;
     mr_packet pkt;
     unsigned long index = 0;
+    uint64_t landed = 0;
 
     memset(run, 0, sizeof *run);
     if (!dx) { fprintf(stderr, "cannot open %s\n", path); exit(1); }
@@ -73,11 +74,31 @@ static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
     assert(mr_decoder_open_config(&dec, &mr_codec_h264, vi->width, vi->height,
                                   vi->config, vi->config_len) == MR_OK);
     assert(mr_h264_set_speed_mode(&dec, speed));
+    if (seek_us) {
+        /* Warm the decoder and abandon its compressed and reordered pictures
+         * as a player seek would. Keep the next clip's original timestamps. */
+        unsigned n;
+        mr_h264_set_drop_disposable(&dec, drop_mode == 3);
+        for (n = 0; n < 12 && mr_demux_next_packet(dx, &pkt) == MR_OK;) {
+            mr_status st;
+            if (!pkt.is_video || !pkt.len) continue;
+            mr_h264_set_input_annexb(&dec, pkt.is_annexb);
+            st = mr_decoder_decode(&dec, pkt.data, pkt.len);
+            assert(st == MR_OK || st == MR_EAGAIN || st == MR_SKIPPED);
+            n++;
+        }
+        assert(n == 12);
+        assert(mr_demux_seek(dx, seek_us, &landed) == MR_OK);
+        assert(landed > 0 && landed <= seek_us);
+        assert(mr_decoder_reset(&dec) == MR_OK);
+        assert(mr_h264_set_speed_mode(&dec, speed));
+    }
     while (mr_demux_next_packet(dx, &pkt) == MR_OK) {
         mr_status st;
         if (!pkt.is_video || !pkt.len) continue;
         mr_h264_set_input_annexb(&dec, pkt.is_annexb);
-        mr_h264_set_input_pts(&dec, 1, (uint64_t)index * 1000u);
+        assert(!seek_us || pkt.has_pts);
+        mr_h264_set_input_pts(&dec, 1, seek_us ? pkt.pts_us : (uint64_t)index * 1000u);
         mr_h264_set_drop_nonsync(&dec, drop_mode == 1 ||
                                        (drop_mode == 2 && index % 3u != 0));
         mr_h264_set_drop_disposable(&dec, drop_mode == 3);
@@ -102,6 +123,12 @@ static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
     mr_demux_close(dx);
 }
 
+static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
+                   decode_run *run)
+{
+    decode_from(path, speed, drop_mode, 0, run);
+}
+
 static const frame_copy *find(const decode_run *run, uint64_t pts)
 {
     int i;
@@ -124,6 +151,7 @@ static void check_classification(const char *path)
     const uint8_t metadata[] = {0, 0, 0, 2, 0x06, 0x80, 0, 0, 0, 2, 0x01, 0xa8};
     const uint8_t ambiguous[] = {0, 0, 0, 2, 0x01, 0xa8, 0, 0, 0, 2, 0x01, 0xa8};
     const uint8_t invalid_slice[] = {0, 0, 0, 2, 0x01, 0x80};
+    const uint8_t trailing_aud[] = {0, 0, 0, 2, 0x01, 0xa8, 0, 0, 0, 2, 0x09, 0xf0};
     mr_demux *dx = mr_demux_open_file(path);
     const mr_video_info *vi;
     mr_decoder dec;
@@ -145,6 +173,8 @@ static void check_classification(const char *path)
            MR_H264_SAMPLE_KEEP);
     assert(mr_h264_classify_sample(&dec, invalid_slice, sizeof invalid_slice, 0) ==
            MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, trailing_aud, sizeof trailing_aud, 0) ==
+           MR_H264_SAMPLE_KEEP);
     assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable - 1, 0) ==
            MR_H264_SAMPLE_KEEP);
     assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 1) ==
@@ -159,18 +189,18 @@ static void release(decode_run *run)
     for (i = 0; i < run->n; i++) free(run->f[i].data);
 }
 
-static void check_disposable(const char *path, int should_skip)
+static void check_disposable(const char *path, int should_skip, uint64_t seek_us)
 {
     decode_run full, adaptive;
     int i;
-    decode(path, MR_H264_SPEED_QUALITY, 0, &full);
-    decode(path, MR_H264_SPEED_QUALITY, 3, &adaptive);
+    decode_from(path, MR_H264_SPEED_QUALITY, 0, seek_us, &full);
+    decode_from(path, MR_H264_SPEED_QUALITY, 3, seek_us, &adaptive);
     assert((adaptive.skipped > 0) == should_skip);
     assert(adaptive.n + adaptive.skipped == full.n);
     for (i = 0; i < adaptive.n; ++i)
         assert(same(&adaptive.f[i], find(&full, adaptive.f[i].pts)));
-    printf("  %s: adaptive kept %d exact pictures, skipped %d\n",
-           path, adaptive.n, adaptive.skipped);
+    printf("  %s%s: adaptive kept %d exact pictures, skipped %d\n",
+           path, seek_us ? " after seek" : "", adaptive.n, adaptive.skipped);
     release(&adaptive);
     release(&full);
 }
@@ -287,10 +317,13 @@ int main(int argc, char **argv)
     check_file("tests/assets/test_h264_high.mp4", 2, 0);
     check_file("tests/assets/test_h264_aac.ts", 2, 0);
     check_classification("tests/assets/test_h264_high.mp4");
-    check_disposable("tests/assets/test_h264_gop.mp4", 0);
-    check_disposable("tests/assets/test_h264_high.mp4", 1);
-    check_disposable("tests/assets/test_h264_aac.ts", 0);
-    if (argc == 2) check_disposable(argv[1], 1);
+    check_disposable("tests/assets/test_h264_gop.mp4", 0, 0);
+    check_disposable("tests/assets/test_h264_high.mp4", 1, 0);
+    check_disposable("tests/assets/test_h264_aac.ts", 0, 0);
+    if (argc == 2) {
+        check_disposable(argv[1], 1, 0);
+        check_disposable(argv[1], 1, 3000000);
+    }
 
     check_turbo_plus_low_delay("tests/assets/test_h264_high.mp4", 2);
     check_turbo_plus_low_delay("tests/assets/test_h264_aac.ts", 2);

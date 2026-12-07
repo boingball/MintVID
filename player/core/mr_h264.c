@@ -412,6 +412,7 @@ enum mr_h264_sample_kind mr_h264_classify_sample(const mr_decoder *dec,
     uint32_t p = 0;
     enum mr_h264_sample_kind picture = MR_H264_SAMPLE_KEEP;
     long last_mb = -1, picture_pps = -1;
+    int seen_aud = 0;
 
     if (annexb || !dec || dec->codec != &mr_codec_h264 || !dec->priv || !data)
         return MR_H264_SAMPLE_KEEP;
@@ -460,7 +461,11 @@ enum mr_h264_sample_kind mr_h264_classify_sample(const mr_decoder *dec,
         }
         case 6: case 7: case 8:
             return MR_H264_SAMPLE_KEEP;
-        case 9: case 12:
+        case 9:
+            if (seen_aud || last_mb >= 0) return MR_H264_SAMPLE_KEEP;
+            seen_aud = 1;
+            break;
+        case 12:
             break;
         default:
             return MR_H264_SAMPLE_KEEP;
