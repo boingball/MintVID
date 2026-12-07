@@ -11,7 +11,17 @@
 #include <string.h>
 
 static int failures;
-static int mock_mode, mock_posts, mock_had_client_id;
+static int mock_mode, mock_posts, mock_had_client_id, mock_master, mock_gets,
+           mock_get_client_id;
+
+static const char *master_small =
+    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2457499,RESOLUTION=1280x720,"
+    "CODECS=\"avc1.4D401F,mp4a.40.2\"\nhttps://v.example/720.m3u8\n"
+    "#EXT-X-STREAM-INF:BANDWIDTH=230000,RESOLUTION=284x160,"
+    "CODECS=\"avc1.4D401F,mp4a.40.2\"\nhttps://v.example/160.m3u8\n";
+static const char *master_source_only =
+    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6008494,RESOLUTION=1920x1080,"
+    "CODECS=\"avc1.64002A,mp4a.40.2\"\nhttps://v.example/src.m3u8\n";
 
 static void expect(int ok, const char *what)
 {
@@ -34,6 +44,20 @@ static int fake_twitch(const char *url, const mr_http_options *options,
 {
     const char *body;
     (void)max_size;
+    if (!post_json && strstr(url, "https://usher.ttvnw.net/api/channel/hls/")) {
+        mock_gets++;
+        mock_get_client_id = options->client_id[0] != 0;
+        if (mock_master == 2) {
+            mr_source_set_error("HTTP status 404");
+            return 0;
+        }
+        body = mock_master == 1 ? master_source_only : master_small;
+        *out_len = strlen(body);
+        *out = (unsigned char *)mr_alloc(*out_len + 1);
+        if (!*out) return 0;
+        memcpy(*out, body, *out_len + 1);
+        return 1;
+    }
     if (!post_json || strcmp(url, "https://gql.twitch.tv/gql")) return 0;
     mock_posts++;
     mock_had_client_id = !strcmp(options->client_id, "kimne78kx3ncx6brgo4mv6wki5h1ko");
@@ -83,15 +107,39 @@ int main(void)
     base.hls_max_width = 640;
     base.hls_max_height = 360;
     expect(mr_twitch_http_options_init(&opts, &base) && opts.hls_max_width == 640 &&
-           opts.hls_max_height == 360 && !opts.client_id[0] &&
+           opts.hls_max_height == 360 && !opts.client_id[0] && opts.hls_buffer_segments &&
            strstr(opts.user_agent, "Mozilla"), "browser identity, quality kept, no client ID");
 
+    {
+        char why[160];
+        expect(mr_twitch_check_playlist("x", master_small, 320, 180, why, sizeof why),
+               "160p fits a 320x180 limit");
+        expect(!mr_twitch_check_playlist("x", master_source_only, 320, 180, why, sizeof why) &&
+               strstr(why, "only at 1920x1080"), "source-only channel named");
+        expect(mr_twitch_check_playlist("x", master_source_only, 0, 0, why, sizeof why),
+               "no limit: source plays");
+        expect(!mr_twitch_check_playlist("x", "[{\"error\":\"Can not find channel\"}]",
+                                         0, 0, why, sizeof why) &&
+               strstr(why, "offline"), "offline body named");
+    }
     mr_http_set_fetch_override(fake_twitch);
     mock_mode = 0;
+    mock_master = 0;
     expect(mr_twitch_resolve("https://www.twitch.tv/AmigaBill", &opts, url, sizeof url) &&
            mock_posts == 1 && mock_had_client_id &&
            strstr(url, "/hls/amigabill.m3u8?") && strstr(url, "&sig=0123abcd&token=%7B"),
            "resolve: token request with client ID, playlist URL");
+    expect(mock_gets == 1 && !mock_get_client_id && opts.hls_buffer_segments,
+           "resolve: master checked without client ID; segments buffered");
+    mock_master = 1;
+    expect(!mr_twitch_resolve("https://www.twitch.tv/amigabill", &opts, url, sizeof url) &&
+           strstr(mr_source_last_error(), "streams only at 1920x1080"),
+           "resolve: source-only channel refused at 160p");
+    mock_master = 2;
+    expect(!mr_twitch_resolve("https://www.twitch.tv/amigabill", &opts, url, sizeof url) &&
+           strstr(mr_source_last_error(), "amigabill is offline"),
+           "resolve: offline channel named");
+    mock_master = 0;
     mock_mode = 1;
     expect(!mr_twitch_resolve("https://www.twitch.tv/amigabill", &opts, url, sizeof url),
            "resolve: missing channel fails");

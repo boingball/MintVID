@@ -13,6 +13,14 @@
   VideoCore through `mrberry` on a PiStorm, up to 720p. Live channels
   only; no recordings, clips or chat. It uses Twitch's web player API
   rather than an official one, so Twitch may break it without notice.
+- **A Twitch button in both controllers.** Type a channel name (or paste
+  its address) and pick a quality: **060 fast (160p)** plays the way that
+  was watchable on a real A1200/060 (160p, mono, low rate, Smoosh, AGA full
+  screen), **360p**, or **Best (to 720p)** for a PiStorm. The choice applies
+  to that Twitch session only, and the last channel and quality are kept.
+  A channel that is offline, or one Twitch only streams at full size (small
+  channels get no lower qualities), is named plainly instead of failing
+  later.
 
 ### Fixed
 

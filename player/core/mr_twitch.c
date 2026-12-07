@@ -239,6 +239,44 @@ int mr_twitch_http_options_init(struct mr_http_options *out,
     out->hls_max_fps = keep.hls_max_fps;
     out->source_buffer_bytes = keep.source_buffer_bytes;
     out->range_chunk_bytes = keep.range_chunk_bytes;
+    /* Some Twitch edge nodes send segments chunked, with no length. */
+    out->hls_buffer_segments = 1;
+    return 1;
+}
+
+int mr_twitch_check_playlist(const char *channel, const char *master,
+                             unsigned max_width, unsigned max_height,
+                             char *why, size_t why_size)
+{
+    const char *p = master;
+    unsigned best_w = 0, best_h = 0, low_w = 0, low_h = 0;
+    int fits = 0, any = 0;
+    if (!master || strstr(master, "Can not find channel") ||
+        strstr(master, "transcode_does_not_exist")) {
+        snprintf(why, why_size, "%s is offline", channel);
+        return 0;
+    }
+    while ((p = strstr(p, "RESOLUTION=")) != NULL) {
+        unsigned w = 0, h = 0;
+        p += 11;
+        if (sscanf(p, "%ux%u", &w, &h) != 2) continue;
+        any = 1;
+        if (!low_h || h < low_h) { low_w = w; low_h = h; }
+        if ((!max_width || w <= max_width) && (!max_height || h <= max_height))
+            fits = 1;
+        if (h > best_h) { best_w = w; best_h = h; }
+    }
+    (void)best_w;
+    if (!any) {
+        snprintf(why, why_size, "%s: no video in the Twitch playlist", channel);
+        return 0;
+    }
+    if (!fits) {
+        snprintf(why, why_size,
+                 "%s streams only at %ux%u (Twitch offers no lower quality "
+                 "for this channel)", channel, low_w, low_h);
+        return 0;
+    }
     return 1;
 }
 
@@ -278,6 +316,33 @@ int mr_twitch_resolve(const char *url, const struct mr_http_options *options,
     /* An offline channel still gets a token; usher then answers 404,
      * which the HLS open reports. Say so plainly first. */
     ok = mr_twitch_playlist_url(channel, value, sig, out, out_size);
+    if (ok) {
+        /* One look at the master playlist before playback: an offline
+         * channel, or one whose only stream is bigger than the limits set
+         * (small channels get no transcodes), is named plainly instead of
+         * failing later inside the HLS code. */
+        char *master = NULL;
+        size_t master_len = 0;
+        mr_http_options get;
+        static char why[160];
+        get = gql;
+        get.client_id[0] = 0;
+        if (!mr_http_fetch_text(out, &get, &master, &master_len, TWITCH_REPLY_MAX)) {
+            if (strstr(mr_source_last_error(), "404")) {
+                snprintf(why, sizeof why, "%s is offline", channel);
+                mr_source_set_error(why);
+            }
+            ok = 0;
+        } else if (!mr_twitch_check_playlist(channel, master,
+                                             options ? options->hls_max_width : 0,
+                                             options ? options->hls_max_height : 0,
+                                             why, sizeof why)) {
+            mr_source_set_error(why);
+            ok = 0;
+        }
+        (void)master_len;
+        if (master) mr_free(master);
+    }
 done:
     if (reply) mr_free(reply);
     if (value) mr_free(value);

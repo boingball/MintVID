@@ -49,6 +49,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../core/mr_play_options.h"
+#include "mr_twitch_gui.h"
 #include "../iptv/mr_iptv.h"
 #include "mr_master_options.h"
 #include "mr_akiko.h"
@@ -113,7 +114,8 @@ enum {
     G_PLAYLIST,
     G_SKIP_AFTER,
     G_AUDIO_OUT,
-    G_VIDEOCORE
+    G_VIDEOCORE,
+    G_TWITCH
 };
 
 /* Chooser rows are chipset-dependent, so never infer a display mode from a
@@ -1106,6 +1108,8 @@ static void start_player_path(const char *full_file, Object *mode,
     path[sizeof(path) - 1] = 0;
     read_play_options(mode, c2p, h264, lace, scale, audio_rate, fast_buffer,
                       no_audio, mono_audio, video_mode, &options);
+    if (mr_twitch_gui_is_url(path))
+        mr_twitch_apply(&options, mr_twitch_quality);
     /* An external player (PiStorm: mrberry) runs under the same task name
      * as mrplay and answers the same signals and status port, so Pause,
      * Stop and the status line below need no special case. */
@@ -1539,6 +1543,7 @@ int main(void)
     Object *ff_button;
     Object *iptv_button;
     Object *youtube_button;
+    Object *twitch_button;
     Object *volume_slider;
     Object *playlist_button;
     struct Window *window;
@@ -1610,6 +1615,7 @@ int main(void)
     ff_button = NULL;
     iptv_button = NULL;
     youtube_button = NULL;
+    twitch_button = NULL;
     volume_slider = NULL;
     playlist_button = NULL;
     memset(&playlist_gui, 0, sizeof(playlist_gui));
@@ -2131,6 +2137,11 @@ int main(void)
                                          GA_Text, (ULONG)"YouTube...",
                                          GA_RelVerify, TRUE,
                                          TAG_DONE);
+    twitch_button = (Object *)NewObject(BUTTON_GetClass(), NULL,
+                                        GA_ID, G_TWITCH,
+                                        GA_Text, (ULONG)"Twitch...",
+                                        GA_RelVerify, TRUE,
+                                        TAG_DONE);
     volume_slider = (Object *)NewObject(SLIDER_GetClass(), NULL,
                                          GA_ID, G_VOLUME,
                                          GA_RelVerify, TRUE,
@@ -2144,7 +2155,7 @@ int main(void)
                                           GA_Text, (ULONG)"Playlist",
                                           GA_RelVerify, TRUE, TAG_DONE);
     if (!play_button || !pause_button || !stop_button || !ff_button ||
-        !iptv_button || !youtube_button || !volume_slider ||
+        !iptv_button || !youtube_button || !twitch_button || !volume_slider ||
         !playlist_button)
         goto cleanup;
 
@@ -2183,6 +2194,9 @@ int main(void)
                                     LAYOUT_AddChild, (ULONG)youtube_button,
                                     CHILD_WeightedWidth, 0,
                                     CHILD_MinWidth, 82, CHILD_MaxWidth, 82,
+                                    LAYOUT_AddChild, (ULONG)twitch_button,
+                                    CHILD_WeightedWidth, 0,
+                                    CHILD_MinWidth, 76, CHILD_MaxWidth, 76,
                                     LAYOUT_AddChild, (ULONG)playlist_button,
                                     CHILD_WeightedWidth, 0,
                                     CHILD_MinWidth, 76, CHILD_MaxWidth, 76,
@@ -2383,6 +2397,21 @@ int main(void)
                                       mono_audio, video_mode, info, window);
                     break;
 
+                case G_TWITCH: {
+                    const char *why = NULL;
+                    char url[64];
+                    if (mr_twitch_dialog(window, url, sizeof(url), &why)) {
+                        char line[96];
+                        snprintf(line, sizeof(line), "Twitch: %s", url + 22);
+                        set_info(info, window, line);
+                        start_player_path(url, mode, c2p, h264, lace, scale,
+                                          audio_rate, fast_buffer, no_audio,
+                                          mono_audio, video_mode, info, window);
+                    } else if (why)
+                        set_info(info, window, why);
+                    break;
+                }
+
                 case G_YOUTUBE:
                     publish_play_options(master_options, mode, c2p, h264,
                                          lace, scale, audio_rate, fast_buffer,
@@ -2478,6 +2507,7 @@ cleanup:
             } else {
                 if (iptv_button) DisposeObject(iptv_button);
                 if (youtube_button) DisposeObject(youtube_button);
+                if (twitch_button) DisposeObject(twitch_button);
                 if (playlist_button) DisposeObject(playlist_button);
             }
         }
