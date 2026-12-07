@@ -1,5 +1,6 @@
 /* MintVID-GT: OS 3.0 GadTools controller for the shared mrplay engine. */
 #include "../core/mr_play_options.h"
+#include "mr_twitch_gui.h"
 #include "../iptv/mr_iptv.h"
 #include "mr_akiko.h"
 #include "mr_ahi.h"
@@ -54,7 +55,7 @@ enum {
     G_FILE = 1, G_BROWSE, G_MODE, G_C2P, G_H264, G_LACE, G_SCALE,
     G_AUDIO_RATE, G_FAST_BUFFER, G_NO_AUDIO, G_MONO_AUDIO, G_VIDEO_MODE,
     G_PLAY, G_PAUSE, G_STOP, G_FAST, G_IPTV, G_YOUTUBE, G_VOLUME, G_INFO,
-    G_PLAYLIST, G_SKIP_AFTER, G_AUDIO_OUT, G_VIDEOCORE
+    G_PLAYLIST, G_SKIP_AFTER, G_AUDIO_OUT, G_VIDEOCORE, G_TWITCH
 };
 
 typedef struct gt_app {
@@ -770,6 +771,8 @@ static void play_file(gt_app *app)
         return;
     }
     read_options(app, &options);
+    if (mr_twitch_gui_is_url(app->path))
+        mr_twitch_apply(&options, mr_twitch_quality);
     mr_player_status_clear_snapshot();
     app->status_seq = 0;
     app->external_launch_pending = 0;
@@ -1494,11 +1497,13 @@ static int build_window(gt_app *app)
     if (!app->volume)
         return 0;
 
-    app->iptv = g = add_gadget(app, g, BUTTON_KIND, G_IPTV, 326, 116, 84, 18,
+    app->iptv = g = add_gadget(app, g, BUTTON_KIND, G_IPTV, 326, 116, 66, 18,
                               "IPTV...", TAG_IGNORE, 0);
-    g = add_gadget(app, g, BUTTON_KIND, G_YOUTUBE, 414, 116, 98, 18,
+    g = add_gadget(app, g, BUTTON_KIND, G_YOUTUBE, 396, 116, 84, 18,
                    "YouTube...", TAG_IGNORE, 0);
-    g = add_gadget(app, g, BUTTON_KIND, G_PLAYLIST, 516, 116, 110, 18,
+    g = add_gadget(app, g, BUTTON_KIND, G_TWITCH, 484, 116, 66, 18,
+                   "Twitch", TAG_IGNORE, 0);
+    g = add_gadget(app, g, BUTTON_KIND, G_PLAYLIST, 554, 116, 72, 18,
                    "Playlist", TAG_IGNORE, 0);
     app->info = g = add_gadget(app, g, TEXT_KIND, G_INFO, 8, 164, 615, 16,
         "", GTTX_Text, (ULONG)"No file selected");
@@ -1627,6 +1632,19 @@ int main(void)
                 switch (id) {
                 case G_BROWSE: browse(&app); break;
                 case G_PLAY: play_file(&app); break;
+                case G_TWITCH: {
+                    const char *why = NULL;
+                    char url[64];
+                    if (mr_twitch_dialog(app.window, url, sizeof(url), &why)) {
+                        strncpy(app.path, url, sizeof(app.path) - 1);
+                        app.path[sizeof(app.path) - 1] = 0;
+                        GT_SetGadgetAttrs(app.file, app.window, NULL,
+                                          GTST_String, (ULONG)app.path, TAG_DONE);
+                        play_file(&app);
+                    } else if (why)
+                        set_info(&app, why);
+                    break;
+                }
                 case G_PAUSE:
                     if (pistorm_paused && !find_player()) play_file(&app);
                     else signal_player(SIGBREAKF_CTRL_D);

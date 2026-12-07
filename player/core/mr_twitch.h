@@ -28,6 +28,12 @@ int mr_twitch_extract_token(const char *json, char *value, size_t value_size,
 int mr_twitch_playlist_url(const char *channel, const char *value,
                            const char *sig, char *out, size_t out_size);
 
+/* Is the master playlist playable within max_width x max_height (0: no
+ * limit)? 0 with a plain reason in why (offline, or only bigger streams). */
+int mr_twitch_check_playlist(const char *channel, const char *master,
+                             unsigned max_width, unsigned max_height,
+                             char *why, size_t why_size);
+
 /* Browser identity used for every request of a Twitch chain; HLS quality
  * limits of base are kept. */
 int mr_twitch_http_options_init(struct mr_http_options *out,
