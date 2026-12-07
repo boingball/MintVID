@@ -10,6 +10,16 @@
 
 #include "mr_codec.h"
 
+/* Recognise ordinary non-reference B pictures in complete AVCC samples.
+ * Reference pictures, metadata, Annex B, and ambiguous samples are kept. */
+enum mr_h264_sample_kind {
+    MR_H264_SAMPLE_KEEP, MR_H264_SAMPLE_DISPOSABLE, MR_H264_SAMPLE_IDR
+};
+enum mr_h264_sample_kind mr_h264_classify_sample(const mr_decoder *dec,
+                                                 const uint8_t *data,
+                                                 uint32_t len, int annexb);
+void mr_h264_set_drop_disposable(mr_decoder *dec, int drop);
+
 extern const mr_codec mr_codec_h264;
 typedef void (*mr_h264_service_fn)(void *opaque);
 /* Returns non-zero to abort the current decode (called between NAL sub-calls). */

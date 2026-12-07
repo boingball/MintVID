@@ -72,6 +72,7 @@ typedef struct {
      * parameter set is dropped here, before libavc ever sees it - see
      * mr_h264_set_drop_nonsync(). */
     int       drop_nonsync;
+    int       drop_disposable;
     /* The frame-skip mode mr_h264_set_speed_mode() last selected for the
      * current H.264 performance setting (IVD_SKIP_NONE/B/PB - Quality/
      * Balanced/Fast ask for NONE, Turbo for B, Turbo+ for PB).
@@ -401,6 +402,72 @@ static long rbsp_ue(h264_rbsp_reader *r)
         v = (v << 1) | (unsigned long)b;
     }
     return (long)(((1ul << zeros) - 1ul) + v);
+}
+
+enum mr_h264_sample_kind mr_h264_classify_sample(const mr_decoder *dec,
+                                                 const uint8_t *data,
+                                                 uint32_t len, int annexb)
+{
+    unsigned nls;
+    uint32_t p = 0;
+    enum mr_h264_sample_kind picture = MR_H264_SAMPLE_KEEP;
+    long last_mb = -1, picture_pps = -1;
+
+    if (annexb || !dec || dec->codec != &mr_codec_h264 || !dec->priv || !data)
+        return MR_H264_SAMPLE_KEEP;
+    nls = ((const h264_state *)dec->priv)->nal_length_size;
+    if (nls < 1 || nls > 4) return MR_H264_SAMPLE_KEEP;
+    while (p < len) {
+        uint32_t n;
+        uint8_t header;
+        unsigned type;
+        if (len - p < nls) return MR_H264_SAMPLE_KEEP;
+        n = read_nal_size(data + p, nls);
+        p += nls;
+        if (!n || n > len - p) return MR_H264_SAMPLE_KEEP;
+        header = data[p];
+        if (header & 0x80) return MR_H264_SAMPLE_KEEP;
+        type = header & 0x1f;
+        switch (type) {
+        case 1: case 5: {
+            h264_rbsp_reader r = {0};
+            enum mr_h264_sample_kind kind;
+            long first_mb, slice, pps;
+            if (n < 2) return MR_H264_SAMPLE_KEEP;
+            if (type == 1 && (header & 0x60)) return MR_H264_SAMPLE_KEEP;
+            if (type == 5 && !(header & 0x60)) return MR_H264_SAMPLE_KEEP;
+            r.p = data + p + 1;
+            r.len = n - 1;
+            first_mb = rbsp_ue(&r);
+            slice = rbsp_ue(&r);
+            pps = rbsp_ue(&r);
+            if (first_mb < 0 || slice < 0 || slice > 9 || pps < 0 || pps > 255)
+                return MR_H264_SAMPLE_KEEP;
+            /* Preserve non-reference P and intra pictures too. Restrict
+             * skipping to ordinary B pictures with ordered slices. */
+            if (type == 1 && slice % 5 == 1) kind = MR_H264_SAMPLE_DISPOSABLE;
+            else if (type == 5 && slice % 5 == 2) kind = MR_H264_SAMPLE_IDR;
+            else return MR_H264_SAMPLE_KEEP;
+            if (last_mb < 0) {
+                if (first_mb != 0) return MR_H264_SAMPLE_KEEP;
+                picture = kind;
+                picture_pps = pps;
+            } else if (first_mb <= last_mb || pps != picture_pps || kind != picture) {
+                return MR_H264_SAMPLE_KEEP;
+            }
+            last_mb = first_mb;
+            break;
+        }
+        case 6: case 7: case 8:
+            return MR_H264_SAMPLE_KEEP;
+        case 9: case 12:
+            break;
+        default:
+            return MR_H264_SAMPLE_KEEP;
+        }
+        p += n;
+    }
+    return picture;
 }
 
 /* Classifies one NAL for Smoosh: 2 = keyframe/parameter set (never drop),
@@ -888,8 +955,11 @@ static mr_status h264_decode(mr_decoder *dec,
      * emulation-prevention bytes of the whole NAL and cleared per-picture
      * state - about half of all Turbo+ decode work on a 5 s YouTube GOP.
      * Dropping them here costs two ue(v) reads per slice. */
-    if ((s->drop_nonsync || s->base_skip_mode == IVD_SKIP_PB) &&
-        h264_au_droppable(s, data, len)) {
+    if ((s->drop_disposable &&
+         mr_h264_classify_sample(dec, data, len, s->input_annexb) ==
+             MR_H264_SAMPLE_DISPOSABLE) ||
+        ((s->drop_nonsync || s->base_skip_mode == IVD_SKIP_PB) &&
+         h264_au_droppable(s, data, len))) {
         s->pending_input_pts_set = 0;
         s->pending_input_has_pts = 0;
         return MR_SKIPPED;
@@ -1103,6 +1173,12 @@ void mr_h264_set_drop_nonsync(mr_decoder *dec, int drop)
     if (!dec || dec->codec != &mr_codec_h264 || !dec->priv) return;
     s = (h264_state *)dec->priv;
     s->drop_nonsync = drop != 0;
+}
+
+void mr_h264_set_drop_disposable(mr_decoder *dec, int drop)
+{
+    if (dec && dec->codec == &mr_codec_h264 && dec->priv)
+        ((h264_state *)dec->priv)->drop_disposable = drop != 0;
 }
 
 void mr_h264_set_skip_output(mr_decoder *dec, int skip)

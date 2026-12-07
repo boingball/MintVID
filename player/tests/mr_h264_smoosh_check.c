@@ -56,7 +56,7 @@ static void keep(decode_run *run, mr_decoder *dec)
                fr->data + (size_t)y * fr->stride, (size_t)fr->width * 3u);
 }
 
-/* drop_mode: 0 = never, 1 = every packet, 2 = two packets in three. */
+/* 0 = full decode, 1 = keyframes, 2 = Smoosh, 3 = disposable B only. */
 static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
                    decode_run *run)
 {
@@ -80,6 +80,7 @@ static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
         mr_h264_set_input_pts(&dec, 1, (uint64_t)index * 1000u);
         mr_h264_set_drop_nonsync(&dec, drop_mode == 1 ||
                                        (drop_mode == 2 && index % 3u != 0));
+        mr_h264_set_drop_disposable(&dec, drop_mode == 3);
         index++;
         st = mr_decoder_decode(&dec, pkt.data, pkt.len);
         if (st == MR_SKIPPED) { run->skipped++; continue; }
@@ -114,10 +115,64 @@ static int same(const frame_copy *a, const frame_copy *b)
     return a && b && a->len == b->len && !memcmp(a->data, b->data, a->len);
 }
 
+static void check_classification(const char *path)
+{
+    const uint8_t disposable[] = {0, 0, 0, 2, 0x01, 0xa8};
+    const uint8_t reference_b[] = {0, 0, 0, 2, 0x41, 0xa8};
+    const uint8_t nonreference_p[] = {0, 0, 0, 2, 0x01, 0xe0};
+    const uint8_t idr[] = {0, 0, 0, 2, 0x65, 0xb8};
+    const uint8_t metadata[] = {0, 0, 0, 2, 0x06, 0x80, 0, 0, 0, 2, 0x01, 0xa8};
+    const uint8_t ambiguous[] = {0, 0, 0, 2, 0x01, 0xa8, 0, 0, 0, 2, 0x01, 0xa8};
+    const uint8_t invalid_slice[] = {0, 0, 0, 2, 0x01, 0x80};
+    mr_demux *dx = mr_demux_open_file(path);
+    const mr_video_info *vi;
+    mr_decoder dec;
+    assert(dx);
+    vi = mr_demux_video(dx);
+    assert(vi && vi->config_len >= 5 && (vi->config[4] & 3) == 3);
+    assert(mr_decoder_open_config(&dec, &mr_codec_h264, vi->width, vi->height,
+                                  vi->config, vi->config_len) == MR_OK);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 0) ==
+           MR_H264_SAMPLE_DISPOSABLE);
+    assert(mr_h264_classify_sample(&dec, reference_b, sizeof reference_b, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, nonreference_p, sizeof nonreference_p, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, idr, sizeof idr, 0) == MR_H264_SAMPLE_IDR);
+    assert(mr_h264_classify_sample(&dec, metadata, sizeof metadata, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, ambiguous, sizeof ambiguous, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, invalid_slice, sizeof invalid_slice, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable - 1, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 1) ==
+           MR_H264_SAMPLE_KEEP);
+    mr_decoder_close(&dec);
+    mr_demux_close(dx);
+}
+
 static void release(decode_run *run)
 {
     int i;
     for (i = 0; i < run->n; i++) free(run->f[i].data);
+}
+
+static void check_disposable(const char *path, int should_skip)
+{
+    decode_run full, adaptive;
+    int i;
+    decode(path, MR_H264_SPEED_QUALITY, 0, &full);
+    decode(path, MR_H264_SPEED_QUALITY, 3, &adaptive);
+    assert((adaptive.skipped > 0) == should_skip);
+    assert(adaptive.n + adaptive.skipped == full.n);
+    for (i = 0; i < adaptive.n; ++i)
+        assert(same(&adaptive.f[i], find(&full, adaptive.f[i].pts)));
+    printf("  %s: adaptive kept %d exact pictures, skipped %d\n",
+           path, adaptive.n, adaptive.skipped);
+    release(&adaptive);
+    release(&full);
 }
 
 static void check_file(const char *path, int expect_keys, int baseline)
@@ -221,7 +276,7 @@ static void check_turbo_plus_low_delay(const char *path, int expect_keys)
     mr_demux_close(dx);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     decode_run turbo;
     /* Baseline, no B-frames, keyframe every 12 of 36 frames: the YouTube
@@ -231,6 +286,11 @@ int main(void)
     /* High profile with B-frames (CABAC, reordering): 2 keyframes. */
     check_file("tests/assets/test_h264_high.mp4", 2, 0);
     check_file("tests/assets/test_h264_aac.ts", 2, 0);
+    check_classification("tests/assets/test_h264_high.mp4");
+    check_disposable("tests/assets/test_h264_gop.mp4", 0);
+    check_disposable("tests/assets/test_h264_high.mp4", 1);
+    check_disposable("tests/assets/test_h264_aac.ts", 0);
+    if (argc == 2) check_disposable(argv[1], 1);
 
     check_turbo_plus_low_delay("tests/assets/test_h264_high.mp4", 2);
     check_turbo_plus_low_delay("tests/assets/test_h264_aac.ts", 2);

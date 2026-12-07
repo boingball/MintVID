@@ -1644,8 +1644,11 @@ static void decoded_audio_sink(void *user, const int16_t *pcm,
                     (int)channels);
 }
 
+#define H264_ADAPTIVE (-2)
+
 static mr_h264_speed_mode effective_h264_speed(int requested)
 {
+    if (requested == H264_ADAPTIVE) return MR_H264_SPEED_QUALITY;
     if (requested == MR_H264_SPEED_QUALITY ||
         requested == MR_H264_SPEED_BALANCED ||
         requested == MR_H264_SPEED_FAST ||
@@ -2575,6 +2578,7 @@ int main(int argc, char **argv)
      * mirrors micro_rescue.active with a one-call lag, since the escalate/
      * de-escalate call below only fires on the edge, not every packet. */
     int h264_dynamic_skip_active = 0;
+    unsigned long adaptive_skipped = 0;
     unsigned rescue_cooldown = 0;
     unsigned rescue_episode_packets = 0, rescue_episode_audio = 0;
     unsigned rescue_episode_video = 0, rescue_episode_queued = 0;
@@ -2641,7 +2645,7 @@ int main(int argc, char **argv)
                "[--wpa|--c2p|--riva-c2p|--kalms-c2p|--direct-c2p] "
                "[--cd32] [--fullscreen] [--hls-low] [--net-queue=N] [--live-resync] "
                "[--fast-buffer=auto|off|4|8|16|32|64] "
-               "[--h264-speed=auto|quality|balanced|fast|turbo|turbo+|smoosh] "
+               "[--h264-speed=auto|adaptive|quality|balanced|fast|turbo|turbo+|smoosh] "
                "[--skip-trigger=200..2000] [--rtg-half] "
                "[--dv-speed=quality|fast] "
                "[--mpeg2-speed=quality|fast|auto] "
@@ -2751,6 +2755,7 @@ int main(int argc, char **argv)
             else if (!strncmp(argv[i], "--h264-speed=", 13)) {
                 const char *mode = argv[i] + 13;
                 if (!strcmp(mode, "auto")) h264_speed = -1;
+                else if (!strcmp(mode, "adaptive")) h264_speed = H264_ADAPTIVE;
                 else if (!strcmp(mode, "quality")) h264_speed = MR_H264_SPEED_QUALITY;
                 else if (!strcmp(mode, "balanced")) h264_speed = MR_H264_SPEED_BALANCED;
                 else if (!strcmp(mode, "fast")) h264_speed = MR_H264_SPEED_FAST;
@@ -4872,6 +4877,9 @@ int main(int argc, char **argv)
                     mr_status decode_status;
                     uint64_t decode_end;
                     uint64_t packet_clock_us = mono_media_clock_us;
+                    int adaptive_h264 = h264_speed == H264_ADAPTIVE &&
+                        codec == &mr_codec_h264;
+                    int drop_disposable = 0;
                     int skip_stale_output;
                     int skip_reason_queue_full = 0, skip_reason_pts_late = 0,
                         skip_reason_micro_rescue = 0;
@@ -4975,7 +4983,7 @@ int main(int argc, char **argv)
                      * escalation to IVD_SKIP_PB would instead freeze the
                      * picture until the next keyframe - the exact thing
                      * Smoosh exists to avoid. */
-                    if (!throughput_mode && !smoosh_mode &&
+                    if (!throughput_mode && !smoosh_mode && !adaptive_h264 &&
                         playback_started && pkt.has_pts) {
                         int64_t adjusted_pkt_pts_us =
                             (int64_t)pkt.pts_us + container_pts_adjust_us;
@@ -5114,6 +5122,16 @@ int main(int argc, char **argv)
                         now - smoosh_last_decode_us > SMOOSH_MAX_DROP_RUN_US)
                         smoosh_drop_req = smoosh_audio_drop = 0;
                     mr_h264_set_drop_nonsync(&dec, smoosh_drop_req);
+                    if (adaptive_h264) {
+                        /* Leave reconstruction at Quality. Decoding fewer
+                         * disposable pictures buys time for audio without
+                         * changing the pixels of retained references. */
+                        drop_disposable = !pkt.is_annexb && playback_started &&
+                            (rescue_active || skip_reason_pts_late ||
+                             skip_reason_queue_full ||
+                             (audio && audio_ms < AUDIO_REFILL_WARNING_MS));
+                        mr_h264_set_drop_disposable(&dec, drop_disposable);
+                    }
                     /* MPEG-1/2 Auto: a B picture is never a reference, so
                      * skipping one costs nothing but that frame. Skip them
                      * while behind - the ones decoded late were dropped
@@ -5230,6 +5248,7 @@ int main(int argc, char **argv)
                          */
                         decoded_index++;
                         stats.dropped++;
+                        if (drop_disposable) adaptive_skipped++;
                         if (smoosh_drop_req) smoosh_dropped++;
                         if (smoosh_audio_drop) smoosh_audio_dropped++;
                     } else if (smoosh_mode) {
@@ -5791,6 +5810,9 @@ drain_decoded_output:
                    benchmark_completed_seeks,
                    (unsigned long)(benchmark_max_seek_us / 1000),
                    benchmark_seek_begin_us ? 1U : 0U);
+        if (h264_speed == H264_ADAPTIVE)
+            printf("benchmark adaptive: disposable-skipped=%lu\n",
+                   adaptive_skipped);
     }
     if (want_time && frames > 0) {
         unsigned long enc_ms = 0, blit_ms = 0;
