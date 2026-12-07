@@ -41,6 +41,7 @@
 #include "amiga_display.h"
 #include "mr_audio.h"
 #include "mr_player_status.h"
+#include "mr_resume.h"
 #include "mintvid_version.h"
 #include "mr_tls_pref.h"
 
@@ -1646,6 +1647,37 @@ static void decoded_audio_sink(void *user, const int16_t *pcm,
 
 #define H264_ADAPTIVE (-2)
 
+static int parse_media_index(const char *value, unsigned *index)
+{
+    char *end;
+    unsigned long n;
+    if (*value < '1' || *value > '9') return 0;
+    n = strtoul(value, &end, 10);
+    if (*end || n > 65535) return 0;
+    *index = (unsigned)n;
+    return 1;
+}
+
+static int chapter_target(const mr_demux *dx, uint64_t current, int forward,
+                          uint64_t *target)
+{
+    uint64_t prior = 0, start;
+    unsigned i;
+    int found = 0;
+    for (i = 0; mr_demux_chapter_time(dx, i, &start); ++i) {
+        if (start > current) {
+            if (forward) { *target = start; return 1; }
+            break;
+        }
+        if (!forward && (current - start > 750000 || !found)) {
+            prior = start;
+            found = 1;
+        }
+    }
+    if (found) *target = prior;
+    return found;
+}
+
 static mr_h264_speed_mode effective_h264_speed(int requested)
 {
     if (requested == H264_ADAPTIVE) return MR_H264_SPEED_QUALITY;
@@ -2530,6 +2562,9 @@ int main(int argc, char **argv)
     int no_video = 0;       /* --no-video: audio only, no decoder/display    */
     int info_only = 0;
     const char *subtitle_path = NULL;
+    unsigned selected_audio = 0, start_chapter = 0;
+    int resume_requested = 0, resume_ready = 0;
+    mr_resume resume;
     int decoder_opened;     /* a decoder for the stream's fourcc took it     */
     int audio_mono = 0;     /* --audio-mono: decode one channel, not two     */
     mr_audio_output audio_out = MR_AUDIO_OUT_PAULA; /* --audio-out=, --ahi-unit= */
@@ -2652,6 +2687,7 @@ int main(int argc, char **argv)
                "[--audio-rate=normal|low] [--no-audio] [--no-video] [--audio-mono] "
                "[--no-videocore] "
                "[--srt=FILE] "
+               "[--audio-track=N] [--chapter=N] [--resume] "
                "[--audio-out=paula|ahi] [--ahi-unit=0..3] "
                "[--info|--time|--benchmark] [--live-diag] [--audio-diag] [--throughput|--no-throughput] "
                "[--tls=1.2|1.3]\n");
@@ -2813,6 +2849,18 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--no-video")) no_video = 1;
             else if (!strcmp(argv[i], "--info")) info_only = 1;
             else if (!strncmp(argv[i], "--srt=", 6)) subtitle_path = argv[i] + 6;
+            else if (!strcmp(argv[i], "--resume")) resume_requested = 1;
+            else if (!strncmp(argv[i], "--audio-track=", 14)) {
+                if (!parse_media_index(argv[i] + 14, &selected_audio)) {
+                    printf("invalid audio track number\n");
+                    return mrplay_exit(5);
+                }
+            } else if (!strncmp(argv[i], "--chapter=", 10)) {
+                if (!parse_media_index(argv[i] + 10, &start_chapter)) {
+                    printf("invalid chapter number\n");
+                    return mrplay_exit(5);
+                }
+            }
             /* Software decoding only: hide the hardware decoders. */
             else if (!strcmp(argv[i], "--no-videocore"))
                 mr_codec_set_hw_enabled(0);
@@ -3121,6 +3169,13 @@ int main(int argc, char **argv)
         }
     }
 
+    if (selected_audio && !mr_demux_select_audio_track(dx, selected_audio - 1)) {
+        printf("audio track %u unavailable (%u supported tracks)\n",
+               selected_audio, mr_demux_audio_track_count(dx));
+        mr_demux_close(dx);
+        free(buf);
+        return mrplay_exit(10);
+    }
     vi = mr_demux_video(dx);
     ai = mr_demux_audio(dx);
     mr_demux_describe_video_codec(dx, video_description,
@@ -3140,11 +3195,50 @@ int main(int argc, char **argv)
         if (ai->valid)
             printf("audio: %lu Hz, %u channel(s)\n",
                    (unsigned long)ai->sample_rate, (unsigned)ai->channels);
+        printf("audio tracks: %u\n", mr_demux_audio_track_count(dx));
+        printf("chapters: %u\n", mr_demux_chapter_count(dx));
+        {
+            unsigned i;
+            uint64_t time_us;
+            for (i = 0; mr_demux_chapter_time(dx, i, &time_us); ++i)
+                printf("chapter %u: %lu ms\n", i + 1,
+                       (unsigned long)(time_us / 1000));
+        }
         printf("seekable: %s\n", mr_demux_can_seek(dx) ? "yes" : "no");
         player_status(MR_PLAYER_STATE_ENDED, "", "Media inspection complete");
         mr_demux_close(dx);
         free(buf);
         return mrplay_exit(0);
+    }
+    if (resume_requested && control_block && !no_video &&
+        !mr_source_is_url(media_path) && mr_demux_can_seek(dx))
+        resume_ready = mr_resume_open(&resume, media_path);
+    {
+        uint64_t requested = 0, actual;
+        uint64_t period_us = video_frame_period_us(vi->rate, vi->scale);
+        int have_target = 0;
+        if (start_chapter)
+            have_target = mr_demux_chapter_time(dx, start_chapter - 1, &requested);
+        else if (resume_ready) {
+            requested = mr_resume_load(&resume);
+            have_target = requested != 0;
+        }
+        if (have_target && mr_demux_seek(dx, requested, &actual) == MR_OK) {
+            last_seek_pts_us = (int64_t)actual;
+            have_container_pts = 1;
+            last_container_pts_us = actual;
+            decoded_index = period_us ? actual / period_us : 0;
+            if (start_chapter)
+                printf("chapter %u: landed at %lu ms\n", start_chapter,
+                       (unsigned long)(actual / 1000));
+            else
+                printf("resume: landed at %lu ms\n", (unsigned long)(actual / 1000));
+        } else if (start_chapter) {
+            printf("chapter %u unavailable or input is not seekable\n", start_chapter);
+            mr_demux_close(dx);
+            free(buf);
+            return mrplay_exit(10);
+        }
     }
     /* Audio only: before any video codec lookup, so a clip whose video this
      * build cannot decode still plays its soundtrack. */
@@ -4229,7 +4323,8 @@ int main(int argc, char **argv)
                 printf("seek: received %s, can_seek=%d\n",
                        ev == MR_EV_SEEK_FWD ? "FWD" : "BACK",
                        mr_demux_can_seek(dx));
-            if ((ev == MR_EV_SEEK_FWD || ev == MR_EV_SEEK_BACK) &&
+            if ((ev == MR_EV_SEEK_FWD || ev == MR_EV_SEEK_BACK ||
+                 ev == MR_EV_CHAPTER_FWD || ev == MR_EV_CHAPTER_BACK) &&
                 mr_demux_can_seek(dx)) {
                 /* Real offline-file seek: jump the demux index straight to
                  * the nearest keyframe, then re-prime exactly like the
@@ -4248,6 +4343,15 @@ int main(int argc, char **argv)
                     cur_pts_us = (int64_t)mono_media_clock_us;
                 int64_t target_us = cur_pts_us +
                     (ev == MR_EV_SEEK_FWD ? MR_SEEK_STEP_US : -MR_SEEK_STEP_US);
+                if (ev == MR_EV_CHAPTER_FWD || ev == MR_EV_CHAPTER_BACK) {
+                    uint64_t chapter_us;
+                    if (!chapter_target(dx, cur_pts_us > 0 ? (uint64_t)cur_pts_us : 0,
+                                        ev == MR_EV_CHAPTER_FWD, &chapter_us))
+                        continue;
+                    target_us = (int64_t)chapter_us;
+                    if (want_time) printf("chapter: seeking to %lu ms\n",
+                                          (unsigned long)(chapter_us / 1000));
+                }
                 if (target_us < 0) target_us = 0;
                 if (benchmark) benchmark_seek_begin_us = monotonic_us();
                 if (mr_demux_seek(dx, (uint64_t)target_us, &out_us) == MR_OK) {
@@ -5832,6 +5936,11 @@ drain_decoded_output:
     }
 
     if (subtitles) display_show_subtitle(disp, NULL);
+    if (resume_ready) {
+        if (!quit && input_eof) mr_resume_clear(&resume);
+        else if (position_status_last_pts_us > 1000000)
+            mr_resume_save(&resume, (uint64_t)position_status_last_pts_us);
+    }
     if (!quit && !auto_close_eof) {
         printf("played %d frames - press ESC or close the window to exit\n",
                frames);

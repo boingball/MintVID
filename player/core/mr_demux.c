@@ -372,6 +372,31 @@ const mr_audio_info *mr_demux_audio(const mr_demux *d)
     return &d->u.raw_mpeg4.audio;
 }
 
+unsigned mr_demux_audio_track_count(const mr_demux *d)
+{
+    if (d->kind == MR_CONTAINER_MKV) return d->u.mkv.audio_track_count;
+    return mr_demux_audio(d)->valid ? 1u : 0u;
+}
+
+int mr_demux_select_audio_track(mr_demux *d, unsigned index)
+{
+    if (index >= mr_demux_audio_track_count(d)) return 0;
+    if (d->kind == MR_CONTAINER_MKV) mr_mkv_select_audio(&d->u.mkv, index);
+    return 1;
+}
+
+unsigned mr_demux_chapter_count(const mr_demux *d)
+{
+    return d->kind == MR_CONTAINER_MKV ? d->u.mkv.chapter_count : 0;
+}
+
+int mr_demux_chapter_time(const mr_demux *d, unsigned index, uint64_t *time_us)
+{
+    if (!time_us || index >= mr_demux_chapter_count(d)) return 0;
+    *time_us = d->u.mkv.chapters_us[index];
+    return 1;
+}
+
 const char *mr_demux_container_name(const mr_demux *d)
 {
     return d->kind == MR_CONTAINER_AVI ? "AVI"

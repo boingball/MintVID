@@ -5,6 +5,14 @@
 #include "mr_demux.h"
 #include "mr_source.h"
 
+#define MR_MKV_AUDIO_TRACKS 16
+#define MR_MKV_CHAPTERS 128
+
+typedef struct {
+    mr_audio_info audio;
+    uint64_t number, duration_ns;
+} mr_mkv_audio_track;
+
 typedef struct {
     const uint8_t *buf;
     size_t len;
@@ -42,6 +50,10 @@ typedef struct {
 
     mr_video_info video;
     mr_audio_info audio;
+    mr_mkv_audio_track audio_tracks[MR_MKV_AUDIO_TRACKS];
+    unsigned audio_track_count;
+    uint64_t chapters_us[MR_MKV_CHAPTERS];
+    unsigned chapter_count;
 } mr_mkv;
 
 mr_status mr_mkv_open(mr_mkv *m, const uint8_t *buf, size_t len);
@@ -56,5 +68,6 @@ mr_status mr_mkv_next_packet(mr_mkv *m, mr_packet *pkt);
 mr_status mr_mkv_seek(mr_mkv *m, uint64_t target_us, uint64_t *out_us);
 void mr_mkv_rewind(mr_mkv *m);
 void mr_mkv_close(mr_mkv *m);
+void mr_mkv_select_audio(mr_mkv *m, unsigned index);
 
 #endif

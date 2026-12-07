@@ -316,6 +316,8 @@ enum {
     MR_EV_PAUSE,         /* space - toggle pause                           */
     MR_EV_SEEK_FWD,      /* cursor right                                   */
     MR_EV_SEEK_BACK,     /* cursor left                                    */
+    MR_EV_CHAPTER_FWD,   /* right bracket                                  */
+    MR_EV_CHAPTER_BACK,  /* left bracket                                   */
     MR_EV_VOLUME_UP,     /* cursor up                                      */
     MR_EV_VOLUME_DOWN,   /* cursor down                                    */
     /* Internal: a backend's own poll() (e.g. backend_p96pip's F-key

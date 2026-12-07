@@ -599,10 +599,10 @@ void display_draw_subtitle(struct Window *win, int x, int bottom, int width,
             line[n++] = c >= 32 ? (char)c : ' ';
         }
         fit = n;
-        while (fit && TextLength(rp, line, fit) > width - 8) --fit;
+        while (fit && TextLength(rp, (CONST_STRPTR)line, fit) > width - 8) --fit;
         if (fit) {
-            Move(rp, x + (width - TextLength(rp, line, fit)) / 2, baseline);
-            Text(rp, line, fit);
+            Move(rp, x + (width - TextLength(rp, (CONST_STRPTR)line, fit)) / 2, baseline);
+            Text(rp, (CONST_STRPTR)line, fit);
         }
         while (*text && *text != '\n') ++text;
         if (*text) ++text;

@@ -1480,6 +1480,8 @@ static int p96pip_rawkey_event(p96pip_state *s, UWORD code)
         if (p96pip_toggle_fullscreen(s) == 2)
             return MR_EV_RENDERER_SWITCH;
         break;
+    case 0x1A: return MR_EV_CHAPTER_BACK;
+    case 0x1B: return MR_EV_CHAPTER_FWD;
     case 0x4E: return MR_EV_SEEK_FWD;
     case 0x4F: return MR_EV_SEEK_BACK;
     case 0x4C: return MR_EV_VOLUME_UP;

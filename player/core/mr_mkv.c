@@ -209,7 +209,8 @@ static void parse_track(mr_mkv *m, const uint8_t *p, size_t len)
         vi.valid = vi.width > 0 && vi.height > 0;
         if (vi.valid) { m->video = vi; m->video_track = number;
                         m->default_duration_ns = duration; }
-    } else if (type == 2 && !m->audio_track) {
+    } else if (type == 2 && m->audio_track_count < MR_MKV_AUDIO_TRACKS) {
+        mr_mkv_audio_track *track;
         if (codec_is(codec, codec_len, "A_AAC")) {
             ai.format_tag = MR_AUDIO_FORMAT_AAC;
             ai.codec_tag = MR_FOURCC('m','p','4','a');
@@ -235,9 +236,21 @@ static void parse_track(mr_mkv *m, const uint8_t *p, size_t len)
         if (ai.format_tag != MR_AUDIO_FORMAT_PCM) ai.bits_per_sample = 16;
         if (!ai.bits_per_sample) ai.bits_per_sample = 16;
         ai.block_align = (uint16_t)(ai.channels * ((ai.bits_per_sample + 7) / 8));
-        ai.valid = 1; m->audio = ai; m->audio_track = number;
-        m->audio_default_duration_ns = duration;
+        ai.valid = 1;
+        track = &m->audio_tracks[m->audio_track_count++];
+        track->audio = ai;
+        track->number = number;
+        track->duration_ns = duration;
+        if (m->audio_track_count == 1) mr_mkv_select_audio(m, 0);
     }
+}
+
+void mr_mkv_select_audio(mr_mkv *m, unsigned index)
+{
+    const mr_mkv_audio_track *track = &m->audio_tracks[index];
+    m->audio = track->audio;
+    m->audio_track = track->number;
+    m->audio_default_duration_ns = track->duration_ns;
 }
 
 static void parse_info(mr_mkv *m, const uint8_t *p, size_t len)
@@ -262,6 +275,46 @@ static void parse_tracks(mr_mkv *m, const uint8_t *p, size_t len)
 #define MKV_ID_CLUSTER   0x1f43b675
 #define MKV_ID_CUES      0x1c53bb6b
 #define MKV_ID_SEEKHEAD  0x114d9b74
+#define MKV_ID_CHAPTERS  0x1043a770
+
+/* Top-level, visible chapter starts from the first edition. */
+static void parse_chapters(mr_mkv *m, const uint8_t *p, size_t len)
+{
+    ebml_elem edition, atom, item;
+    size_t e, a, i;
+    if (m->chapter_count) return;
+    for (e = 0; mem_elem(p, len, e, &edition); e = (size_t)edition.end) {
+        if (edition.id != 0x45b9) continue;
+        for (a = (size_t)edition.payload;
+             m->chapter_count < MR_MKV_CHAPTERS &&
+             mem_elem(p, (size_t)edition.end, a, &atom); a = (size_t)atom.end) {
+            uint64_t start = 0;
+            int visible = 1, enabled = 1, have_start = 0;
+            unsigned pos;
+            if (atom.id != 0xb6) continue;
+            for (i = (size_t)atom.payload;
+                 mem_elem(p, (size_t)atom.end, i, &item); i = (size_t)item.end) {
+                if (item.size > 8) continue;
+                if (item.id == 0x91) {
+                    start = uint_be(p + item.payload, (size_t)item.size) / 1000;
+                    have_start = 1;
+                } else if (item.id == 0x98)
+                    visible = !uint_be(p + item.payload, (size_t)item.size);
+                else if (item.id == 0x4598)
+                    enabled = uint_be(p + item.payload, (size_t)item.size) != 0;
+            }
+            if (!visible || !enabled || !have_start) continue;
+            pos = m->chapter_count;
+            while (pos && m->chapters_us[pos - 1] > start) --pos;
+            if (pos && m->chapters_us[pos - 1] == start) continue;
+            memmove(m->chapters_us + pos + 1, m->chapters_us + pos,
+                    (m->chapter_count - pos) * sizeof m->chapters_us[0]);
+            m->chapters_us[pos] = start;
+            ++m->chapter_count;
+        }
+        break;
+    }
+}
 
 /* SeekHead: Seek { SeekID (the element ID's raw bytes), SeekPosition
  * (relative to the segment payload) }. Only the Cues entry is used. */
@@ -304,13 +357,15 @@ static mr_status open_common(mr_mkv *m)
         if (!elem_at(m, pos, segment.end, &e)) return MR_EFORMAT;
         if (e.id == MKV_ID_CLUSTER) { m->first_cluster = pos; break; }
         if (e.id == MKV_ID_CUES && !m->cues_pos) m->cues_pos = pos;
-        if ((e.id == 0x1549a966 || e.id == 0x1654ae6b ||
+        if ((e.id == 0x1549a966 || e.id == 0x1654ae6b || e.id == MKV_ID_CHAPTERS ||
              e.id == MKV_ID_SEEKHEAD) &&
             e.size != MKV_UNKNOWN && e.size <= MKV_META_MAX) {
             if (!load(m, e.payload, (size_t)e.size)) return MR_ENOMEM;
             if (e.id == 0x1549a966) parse_info(m, m->scratch, (size_t)e.size);
             else if (e.id == 0x1654ae6b)
                 parse_tracks(m, m->scratch, (size_t)e.size);
+            else if (e.id == MKV_ID_CHAPTERS)
+                parse_chapters(m, m->scratch, (size_t)e.size);
             else parse_seekhead(m, m->scratch, (size_t)e.size);
         }
         if (e.unknown || e.end <= pos) return MR_EFORMAT;
