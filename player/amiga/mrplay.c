@@ -448,8 +448,23 @@ static void player_update_position(amiga_display *disp, int64_t pts_us)
     display_set_status(disp, title);
 }
 
+static uint64_t monotonic_us(void);
+static uint64_t benchmark_first_picture_begin_us, benchmark_first_picture_us;
+static uint64_t benchmark_seek_begin_us, benchmark_max_seek_us;
+static unsigned benchmark_completed_seeks;
+
 static void player_first_frame_presented(amiga_display *disp, int64_t pts_us)
 {
+    if (benchmark_first_picture_begin_us) {
+        benchmark_first_picture_us = monotonic_us() - benchmark_first_picture_begin_us;
+        benchmark_first_picture_begin_us = 0;
+    }
+    if (benchmark_seek_begin_us) {
+        uint64_t elapsed = monotonic_us() - benchmark_seek_begin_us;
+        benchmark_seek_begin_us = 0;
+        if (elapsed > benchmark_max_seek_us) benchmark_max_seek_us = elapsed;
+        benchmark_completed_seeks++;
+    }
     if (!playing_status_published) {
         playing_status_published = 1;
         player_status(MR_PLAYER_STATE_PLAYING, playing_status_codec,
@@ -709,7 +724,6 @@ typedef struct scheduler_trace {
     video_presenter *presenter;        /* NULL until the scheduler wires it up   */
 } scheduler_trace;
 
-static uint64_t monotonic_us(void);
 static uint64_t video_frame_period_us(uint32_t rate, uint32_t scale);
 
 static void trace_phase(scheduler_trace *trace, const char *phase)
@@ -2794,6 +2808,7 @@ int main(int argc, char **argv)
         printf("--benchmark requires video output (omit --no-video)\n");
         return mrplay_exit(5);
     }
+    if (benchmark) benchmark_first_picture_begin_us = monotonic_us();
     display_set_fullscreen(fullscreen);
     if (!mr_http_options_init(&http_options, user_agent, referer)) {
         printf("invalid HTTP options: %s\n", mr_source_last_error());
@@ -4163,6 +4178,7 @@ int main(int argc, char **argv)
                 int64_t target_us = cur_pts_us +
                     (ev == MR_EV_SEEK_FWD ? MR_SEEK_STEP_US : -MR_SEEK_STEP_US);
                 if (target_us < 0) target_us = 0;
+                if (benchmark) benchmark_seek_begin_us = monotonic_us();
                 if (mr_demux_seek(dx, (uint64_t)target_us, &out_us) == MR_OK) {
                     last_seek_pts_us = (int64_t)out_us;
                     if (audio) { audio_set_running(audio, 0); audio_flush(audio); }
@@ -4233,6 +4249,7 @@ int main(int argc, char **argv)
                     stats.timing_rebases++;
                     continue;
                 }
+                benchmark_seek_begin_us = 0;
                 printf("seek: mr_demux_seek() failed for target %lld us "
                        "(container reports seekable but couldn't reposition)\n",
                        (long long)target_us);
@@ -5659,7 +5676,13 @@ drain_decoded_output:
     if (audio) audio_set_running(audio, 0);
 
     if (benchmark) {
-        unsigned long elapsed_ms = (unsigned long)((benchmark_finished_us - benchmark_started_us) / 1000);
+        uint64_t elapsed_us = benchmark_finished_us - benchmark_started_us;
+        unsigned long elapsed_ms = (unsigned long)(elapsed_us / 1000);
+        unsigned long decoded_fps = rate_hundredths(stats.decoded, elapsed_us);
+        unsigned long presented_fps = rate_hundredths(stats.presented, elapsed_us);
+        mr_audio_diagnostics audio_diag;
+
+        audio_diagnostics(audio, &audio_diag);
         printf("benchmark: elapsed=%lu ms decoded=%u presented=%u dropped=%u "
                "drain-frames=%u stopped=%s\n", elapsed_ms, stats.decoded,
                stats.presented, stats.dropped,
@@ -5680,6 +5703,20 @@ drain_decoded_output:
                stats.yuv_rgb_frames ? (unsigned long)(stats.yuv_rgb_us / stats.yuv_rgb_frames) : 0UL,
                stats.presented ? (unsigned long)(stats.display_us / stats.presented) : 0UL,
                stats.decoded ? (unsigned long)(stats.h264_core_us / stats.decoded) : 0UL);
+        printf("benchmark rates: decoded=%lu.%02lu fps presented=%lu.%02lu fps\n",
+               decoded_fps / 100, decoded_fps % 100,
+               presented_fps / 100, presented_fps % 100);
+        if (!benchmark_first_picture_begin_us)
+            printf("benchmark startup: first-picture=%lu ms\n",
+                   (unsigned long)(benchmark_first_picture_us / 1000));
+        if (audio)
+            printf("benchmark audio: hardware-starvations=%lu fifo-dropped-samples=%lu\n",
+                   audio_diag.hardware_starvations, audio_diag.fifo_dropped_samples);
+        if (benchmark_completed_seeks || benchmark_seek_begin_us)
+            printf("benchmark seek: completed=%u max-to-picture=%lu ms pending=%u\n",
+                   benchmark_completed_seeks,
+                   (unsigned long)(benchmark_max_seek_us / 1000),
+                   benchmark_seek_begin_us ? 1U : 0U);
     }
     if (want_time && frames > 0) {
         unsigned long enc_ms = 0, blit_ms = 0;
