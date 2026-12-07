@@ -21,6 +21,16 @@ timed_clip() {
 
 timed_clip 12 sync.mpg
 timed_clip "$long_seconds" endurance.mpg
+# A second flash/tone clip avoids reordering and compressed audio, so a
+# sync test can separate playback-clock behaviour from MPEG decoding.
+pcm_clip() {
+    encode -f lavfi -i 'color=black:s=128x96:r=12' -f lavfi \
+        -i 'aevalsrc=0.7*sin(2*PI*1000*t)*lt(mod(t\,1)\,0.17):s=11025' \
+        -t "$1" -vf "drawbox=color=white:t=fill:enable='lt(mod(t,1),0.17)'" \
+        -c:v cinepak -threads:v 1 -g 12 -c:a pcm_s16le "$2"
+}
+pcm_clip 12 sync-pcm.avi
+pcm_clip "$long_seconds" endurance-pcm.avi
 encode -f lavfi -i 'testsrc2=s=320x240:r=30000/1001' -f lavfi \
     -i 'sine=frequency=440:sample_rate=32000' -t 5 -c:v mpeg2video -q:v 5 \
     -g 15 -bf 2 -c:a mp2 -b:a 64k motion.ts
@@ -33,4 +43,5 @@ size=$(wc -c < seek-vbr.mkv)
 head -c "$((size / 2))" seek-vbr.mkv > truncated.mkv
 printf 'invalid MintVID test payload\n' > corrupt.avi
 ffmpeg -version | sed -n '1p' > FFmpeg-version.txt
-sha256sum sync.mpg endurance.mpg motion.ts seek-vbr.mkv truncated.mkv corrupt.avi > SHA256SUMS
+sha256sum sync.mpg sync-pcm.avi endurance.mpg endurance-pcm.avi motion.ts \
+    seek-vbr.mkv truncated.mkv corrupt.avi > SHA256SUMS

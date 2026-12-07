@@ -41,6 +41,10 @@ The initial ROM-only runs stopped at an AmigaDOS request for the unassigned `T:`
 
 The H.264 drop counter can include access units skipped before a picture is decoded. The MPEG-1/MP2 clip's first run took 6,461 ms while the host was under concurrent build load. Both runs put MP2 decode ahead of video decode for that clip. The roughly twofold spread makes tightly paired replicate runs important before drawing playback performance conclusions from this profile.
 
+The second 68030 matrix alternated the published baseline and the first Testing binary. Normal MPEG-1/MP2 runs varied from 2.93 to 4.09 seconds with similar drop counts. On the run with an idle second emulator slot and the lower-rate option, 11.025 kHz MP2 decode cost 513 ms versus 1,821 ms in the preceding 22.05 kHz run. A concurrent emulator changed the following low-rate run to 1,390 ms of audio decode and 6.20 seconds overall. Physical testing needs to verify the audible trade-off.
+
+On both MPEG-2 TS samples in this comparison, the existing Fast mode decoded 16 pictures versus 48 in Quality by skipping B-pictures. It completed in 2.34–2.57 seconds versus 4.89–7.31 seconds for the Quality runs, with four to ten presented pictures versus three in Quality during the timed loop. These are settings measurements under varying lab load. The scheduler change has no established whole-player speedup.
+
 ### RGB24 scale result
 
 Small RTG windows now reuse one table of horizontal byte offsets for each strip of four or more rows. The table is shared with the established wide-window implementation. A portable scalar fallback still covers other geometries. The independent centre-sample test includes odd source sizes, padded rows, and short final strips.
@@ -71,12 +75,12 @@ The 68020 compiler target selects the existing baseline C2P kernel and assembles
 
 - MintVID already opens `videocodec.library` on supported Pi 4/CM4 configurations with Emu68 and the VideoCore stack. The internal decoder supports hardware H.264 and MJPEG and can request native-size/format output, with software fallback at initial codec selection. The GUI checkbox and `--no-videocore` expose the override. A mid-stream hardware failure currently stops playback. A reliable fallback would need a known keyframe restart and fresh timing state. The bundled `mrberry` with `berryvp.library` is a separate playback path with its own constraints. [Emu68 documentation](https://pistorm.github.io/docs/emu68/) · [Emu68 driver stack](https://github.com/rondoval/emu68-driver-stack)
 - Raspberry Pi Linux codec APIs cannot establish AmigaOS availability. The Emu68 driver stack and supported hardware define the interface. Pi 3 USB/network behaviour and VideoCore decoding on Pi 4/CM4 need different hardware checks.
-- RiVA offers a useful MPEG-1 baseline and native display-path comparison. Use the same generated clips, actual accelerator, resolution and output mode to compare user-visible smoothness. Use each player's own implementation. [RiVA source](https://github.com/HenrykRichter/RiVA)
+- RiVA's classic build targets 68040 or newer and its separate Apollo build uses AMMX. It accepts MPEG-1 program streams and recommends full-screen RTG and Paula for performance. Its audio-rate controls make it a useful reference for measuring the audible quality trade-off of a low-rate preset on the same board. [RiVA source and setup](https://github.com/HenrykRichter/RiVA)
 - Frogger and MooVID provide historical benchmarks for common-format convenience and startup/error behaviour. A practical comparison is time to first usable picture, switching folders or clips, and how clearly each explains an unsupported file. [Contemporary Amiga comparison](https://www.totalamiga.org/pdf/totalamiga_8.pdf#page=16)
 
 ## Reproducible tests
 
-`player/tools/gen_smooth_corpus.sh /tmp/mintvid-corpus` generates A/V flash and tone timing, high-motion MPEG-2, seekable VBR H.264, a five-minute low-motion sample, and truncated and invalid inputs. Set `LONG_SECONDS` for endurance. The generator records FFmpeg version and SHA-256 hashes. Use the pinned existing fixtures for legacy formats.
+`player/tools/gen_smooth_corpus.sh /tmp/mintvid-corpus` generates MPEG-1/MP2 and Cinepak/PCM flash and tone signals, high-motion MPEG-2, seekable VBR H.264, five-minute low-motion samples, and truncated and invalid inputs. Set `LONG_SECONDS` for endurance. The generator records FFmpeg version and SHA-256 hashes. Use the pinned existing fixtures for legacy formats.
 
 ```sh
 player/tools/factory_benchmark.sh baseline /path/to/base/mrplay a1200-030-ks322 /tmp/mintvid-base
