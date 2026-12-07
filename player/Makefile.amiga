@@ -49,7 +49,7 @@ TOOLCHAIN ?= gcc
 CPU ?= 68030
 .DEFAULT_GOAL := all
 
-SUPPORTED_CPUS := 68030 68040 68060
+SUPPORTED_CPUS := 68020 68030 68040 68060
 ifeq ($(filter $(CPU),$(SUPPORTED_CPUS)),)
 $(error unsupported CPU '$(CPU)' (choose $(SUPPORTED_CPUS)))
 endif
@@ -410,9 +410,9 @@ AMIGA_GCC  ?= $(firstword \
 # Select the 1x1 kernel for the binary's actual CPU.  Kalms explicitly tunes
 # the 040 version for both 68040 and 68060 and warns that it is poor on 020/030,
 # so the baseline build deliberately keeps the established 030 routine.
-ifeq ($(CPU),68030)
+ifneq ($(filter $(CPU),68020 68030),)
 KALMS_1X1_NAME = c2p1x1_8_c5_030
-KALMS_1X1_CPU  = 68030
+KALMS_1X1_CPU  = $(CPU)
 KALMS_CPPFLAGS =
 KALMS_HAM6_OBJ =
 KALMS_BM8_OBJ =

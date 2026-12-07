@@ -51,6 +51,7 @@ MINTVID_DECLARE_VERSION(mrplay_version_tag, "mrplay");
 #include <proto/timer.h>
 #include <clib/alib_protos.h>
 #include <devices/timer.h>
+#include <dos/dosextens.h>
 #include <exec/memory.h>
 #include <exec/nodes.h>
 #include <exec/ports.h>
@@ -273,6 +274,7 @@ static int deferred_player_event;
  * required, not optional, once the HLS fetch worker exists. */
 static struct Task *g_main_task;
 static ULONG status_file_seq;
+static int status_file_available;
 static int playing_status_published;
 static char playing_status_codec[MR_PLAYER_CODEC_MAX];
 static char playing_status_text[MR_PLAYER_STATUS_TEXT_MAX];
@@ -346,13 +348,32 @@ static void control_port_open(void)
     atexit(control_port_close);
 }
 
-/* Publish a status update for the IPTV controller (no-op if the port was not
- * created). Thin wrapper so call sites read cleanly. */
+static void player_status_file_setup(void)
+{
+    struct Process *process = (struct Process *)FindTask(NULL);
+    APTR window = process->pr_WindowPtr;
+    BPTR directory;
+
+    /* A minimal Shell boot may have no T: assign. Keep live port status
+     * working and avoid a DOS volume requester for an optional snapshot. */
+    process->pr_WindowPtr = (APTR)-1;
+    directory = Lock((CONST_STRPTR)"T:", ACCESS_READ);
+    if (directory) {
+        UnLock(directory);
+        status_file_available = 1;
+        DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_FILE);
+        DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_TMP);
+    }
+    process->pr_WindowPtr = window;
+}
+
+/* The live status port also works when there is no snapshot directory. */
 static void player_status(LONG state, const char *codec, const char *text)
 {
     mr_player_status_snapshot snapshot;
     BPTR file;
     mr_player_status_set(control_block, state, codec, text);
+    if (!status_file_available) return;
     memset(&snapshot, 0, sizeof snapshot);
     snapshot.status.magic = MR_PLAYER_STATUS_MAGIC;
     snapshot.status.seq = ++status_file_seq;
@@ -2493,6 +2514,7 @@ int main(int argc, char **argv)
     int audio_low_rate = 0; /* --audio-rate=low: halve the output rate again */
     int no_audio = 0;       /* --no-audio: skip the decoder/Paula entirely   */
     int no_video = 0;       /* --no-video: audio only, no decoder/display    */
+    int info_only = 0;
     int decoder_opened;     /* a decoder for the stream's fourcc took it     */
     int audio_mono = 0;     /* --audio-mono: decode one channel, not two     */
     mr_audio_output audio_out = MR_AUDIO_OUT_PAULA; /* --audio-out=, --ahi-unit= */
@@ -2592,8 +2614,7 @@ int main(int argc, char **argv)
      * later step hangs or crashes (libnix stdout can otherwise block-buffer). */
     setvbuf(stdout, NULL, _IONBF, 0);
     control_port_open();
-    DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_FILE);
-    DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_TMP);
+    player_status_file_setup();
     player_status(MR_PLAYER_STATE_STARTING, "", "Starting player...");
     if (!playback_timer_open())
         printf("warning: timer.device unavailable; pacing timer is coarse\n");
@@ -2615,7 +2636,7 @@ int main(int argc, char **argv)
                "[--audio-rate=normal|low] [--no-audio] [--no-video] [--audio-mono] "
                "[--no-videocore] "
                "[--audio-out=paula|ahi] [--ahi-unit=0..3] "
-               "[--time|--benchmark] [--live-diag] [--audio-diag] [--throughput|--no-throughput] "
+               "[--info|--time|--benchmark] [--live-diag] [--audio-diag] [--throughput|--no-throughput] "
                "[--tls=1.2|1.3]\n");
         return mrplay_exit(5);
     }
@@ -2772,6 +2793,7 @@ int main(int argc, char **argv)
             }
             else if (!strcmp(argv[i], "--no-audio")) no_audio = 1;
             else if (!strcmp(argv[i], "--no-video")) no_video = 1;
+            else if (!strcmp(argv[i], "--info")) info_only = 1;
             /* Software decoding only: hide the hardware decoders. */
             else if (!strcmp(argv[i], "--no-videocore"))
                 mr_codec_set_hw_enabled(0);
@@ -2804,8 +2826,8 @@ int main(int argc, char **argv)
         return mrplay_exit(10);
     }
     if (benchmark) auto_close_eof = 1;
-    if (benchmark && no_video) {
-        printf("--benchmark requires video output (omit --no-video)\n");
+    if (benchmark && (no_video || info_only)) {
+        printf("--benchmark requires video output (omit --info and --no-video)\n");
         return mrplay_exit(5);
     }
     if (benchmark) benchmark_first_picture_begin_us = monotonic_us();
@@ -3080,6 +3102,22 @@ int main(int argc, char **argv)
     printf("codec probe: container=%s, video=%s, audio=%s\n",
            mr_demux_container_name(dx), video_description, audio_description);
     Flush(Output());
+    if (info_only) {
+        if (vi->valid) {
+            printf("video: %dx%d, frame rate %lu/%lu, registered decoder: %s\n",
+                   vi->width, vi->height, (unsigned long)vi->rate,
+                   (unsigned long)vi->scale,
+                   mr_codec_find(vi->fourcc) ? "yes" : "no");
+        }
+        if (ai->valid)
+            printf("audio: %lu Hz, %u channel(s)\n",
+                   (unsigned long)ai->sample_rate, (unsigned)ai->channels);
+        printf("seekable: %s\n", mr_demux_can_seek(dx) ? "yes" : "no");
+        player_status(MR_PLAYER_STATE_ENDED, "", "Media inspection complete");
+        mr_demux_close(dx);
+        free(buf);
+        return mrplay_exit(0);
+    }
     /* Audio only: before any video codec lookup, so a clip whose video this
      * build cannot decode still plays its soundtrack. */
     if (no_video) {
