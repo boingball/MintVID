@@ -48,6 +48,7 @@ typedef struct {
     /* Optional: show a short status string (NULL/empty restores the normal
      * title). Backends may leave this NULL. */
     void  (*status)(void *handle, const char *text);
+    void  (*subtitle)(void *handle, const char *text);
     /* Optional: signal bits a caller may Wait() on to wake for backend events. */
     ULONG (*wait_mask)(void *handle);
     /* Return convention: 0 = failed, state unchanged or rolled back to a
@@ -138,6 +139,7 @@ extern int g_aga_ehb;      /* 1 = force 6-plane Extra Half-Brite (ECS/OCS,
 extern int g_aga_copper_vdouble; /* 1 = copper-assisted vertical 2x, see
                                    * display_set_copper_vdouble()             */
 extern int g_display_fullscreen;
+extern int g_display_subtitles;
 extern int g_display_truecolour; /* RTG private screens: deepest mode first */
 extern int g_aga_window;  /* 0 off, 1 Window, 2 Window (Half) */
 
@@ -155,5 +157,15 @@ extern struct Library       *P96Base;
 
 /* Set non-zero to enable timing/diagnostic printf output.  Wired to --time. */
 extern int g_display_want_time;
+
+#define MR_SUBTITLE_BAND_HEIGHT 28
+struct Window;
+typedef struct {
+    const char *text;
+    int valid, x, y, width;
+} mr_subtitle_band;
+int display_video_height(int height);
+void display_draw_subtitle(struct Window *win, int x, int bottom, int width,
+                           const char *text, mr_subtitle_band *band);
 
 #endif /* DISPLAY_BACKEND_H */

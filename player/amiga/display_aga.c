@@ -229,6 +229,7 @@ int display_aga_kalms_timing(unsigned long *conversion_ms)
 typedef struct {
     struct Screen  *scr;
     struct Window  *win;
+    mr_subtitle_band subtitle;
     struct RastPort temprp;      /* only used on the WritePixelArray8 path  */
     struct BitMap  *tempbm;
     unsigned char  *enc;         /* 1x encode buffer (scale==2 only)        */
@@ -580,7 +581,7 @@ static void *aga_open(int w, int h, const char *title)
     lace = g_aga_lace && h * scale > 256;
     physical_w = w * scale;
     physical_h = h * scale;
-    mr_scale_fit_rect(physical_w, physical_h, 320, 256,
+    mr_scale_fit_rect(physical_w, physical_h, 320, display_video_height(256),
                       &physical_w, &physical_h);
     dw = physical_w * (hires ? 2 : 1);
     dh = physical_h * (lace ? 2 : 1);
@@ -596,7 +597,7 @@ static void *aga_open(int w, int h, const char *title)
     }
 
     sw = hires ? 640 : 320;
-    sh = lace ? ((dh + 15) & ~15) : 256;
+    sh = lace ? ((dh + (g_display_subtitles ? MR_SUBTITLE_BAND_HEIGHT : 0) + 15) & ~15) : 256;
     if (sh < 256) sh = 256;
     modeid = hires ? HIRES_KEY : LORES_KEY;
     if (lace) modeid |= LACE;
@@ -672,7 +673,7 @@ static void *aga_open(int w, int h, const char *title)
     if (s->x0 < 0) s->x0 = 0;
     if (s->kalms_kind == KALMS_1X1_8_BM)
         s->kalms_src_width = s->pw;
-    s->y0 = (sh - dh) / 2;
+    s->y0 = (display_video_height(sh) - dh) / 2;
     s->x0byte = s->x0 >> 3;
 
     s->scr = OpenScreenTags(NULL,
@@ -779,7 +780,7 @@ static void *aga_open(int w, int h, const char *title)
      * hardware-derived half-brite bit) with no hold-and-modify state at all,
      * so it's exactly the same "a byte fully determines its own pixel" case
      * indexed output already was before the HAM extension existed. */
-    s->copper_vdouble = g_aga_copper_vdouble && g_aga_c2p < 5 &&
+    s->copper_vdouble = g_aga_copper_vdouble && !g_display_subtitles && g_aga_c2p < 5 &&
                         scale == 2 && !resize &&
                         !lace && s->kalms_kind == KALMS_NONE &&
                         (c2p || riva_c2p_mode || akiko) &&
@@ -1449,6 +1450,13 @@ static int aga_poll(void *handle)
     return s->quit ? MR_EV_QUIT : ev;
 }
 
+static void aga_subtitle(void *handle, const char *text)
+{
+    aga_state *s = handle;
+    display_draw_subtitle(s->win, 0, s->win->Height, s->win->Width,
+                          text, &s->subtitle);
+}
+
 static void aga_close(void *handle)
 {
     aga_state *s = (aga_state *)handle;
@@ -1572,6 +1580,7 @@ const display_backend backend_aga = {
     .name = "AGA",
     .open = aga_open,
     .show = aga_show,
+    .subtitle = aga_subtitle,
     .poll = aga_poll,
     .close = aga_close,
     .wait_mask = aga_wait_mask,

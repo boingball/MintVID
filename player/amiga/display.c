@@ -13,6 +13,9 @@
 
 #include <proto/exec.h>
 #include <proto/dos.h>
+#include <proto/graphics.h>
+#include <intuition/intuition.h>
+#include <graphics/text.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,10 +46,12 @@ int g_aga_ehb = 0;
 int g_aga_copper_vdouble = 0;
 int g_display_want_time = 0;  /* enable RTG geometry diagnostics (--time)   */
 int g_display_fullscreen = 0;
+int g_display_subtitles = 0;
 int g_display_truecolour = 0;
 
 void display_set_force_aga(int on) { g_force_aga = on; }
 void display_set_force_p96(int on) { g_force_p96 = on; }
+void display_set_subtitles(int on) { g_display_subtitles = on != 0; }
 void display_set_aga_window(int mode)
 {
     g_aga_window = mode == 2 ? 2 : mode ? 1 : 0;
@@ -149,9 +154,9 @@ amiga_display *display_open(int w, int h, const char *title)
     /* Window mode shares the Workbench screen instead of opening one; if
      * that window can't open, the normal chain below still gets a picture
      * up. */
-    if (g_aga_window)
+    if (g_aga_window && !g_display_subtitles)
         order[n++] = &backend_aga_window;
-    if (!g_force_aga && g_force_p96 && P96Base)
+    if (!g_force_aga && g_force_p96 && P96Base && !g_display_subtitles)
         order[n++] = &backend_p96pip;
     if (!g_force_aga && g_force_p96 && CyberGfxBase && P96Base)
         order[n++] = &backend_p96;
@@ -544,6 +549,66 @@ int display_poll_event(amiga_display *d)
 unsigned long display_wait_mask(amiga_display *d)
 {
     return (d && d->be->wait_mask) ? d->be->wait_mask(d->h) : 0;
+}
+
+void display_show_subtitle(amiga_display *d, const char *text)
+{
+    if (d && d->be->subtitle) d->be->subtitle(d->h, text);
+}
+
+int display_video_height(int height)
+{
+    if (g_display_subtitles && height > MR_SUBTITLE_BAND_HEIGHT)
+        return height - MR_SUBTITLE_BAND_HEIGHT;
+    return height;
+}
+
+void display_draw_subtitle(struct Window *win, int x, int bottom, int width,
+                           const char *text, mr_subtitle_band *band)
+{
+    struct RastPort *rp = win->RPort;
+    struct ColorMap *map = win->WScreen->ViewPort.ColorMap;
+    int top = bottom - MR_SUBTITLE_BAND_HEIGHT;
+    int baseline;
+    LONG black, white;
+    if (band->valid && text == band->text && x == band->x &&
+        top == band->y && width == band->width) return;
+    band->text = text;
+    band->valid = 1;
+    band->x = x; band->y = top; band->width = width;
+    if (!rp || !rp->Font || width < 16 || top < win->BorderTop) return;
+    black = map ? FindColor(map, 0, 0, 0, -1) : 0;
+    white = map ? FindColor(map, ~0UL, ~0UL, ~0UL, -1) : 1;
+    SetAPen(rp, black >= 0 ? black : 0);
+    SetDrMd(rp, JAM1);
+    RectFill(rp, x, top, x + width - 1, bottom - 1);
+    SetAPen(rp, white >= 0 ? white : 1);
+    baseline = top + 2 + rp->Font->tf_Baseline;
+    while (text && *text && baseline < bottom - 1) {
+        char line[96];
+        unsigned n = 0, fit;
+        while (*text && *text != '\n' && n < sizeof line) {
+            unsigned c = (unsigned char)*text++;
+            if ((c == 0xc2 || c == 0xc3) &&
+                ((unsigned char)*text & 0xc0) == 0x80) {
+                c = ((c & 3) << 6) | ((unsigned char)*text++ & 0x3f);
+            } else if (c >= 0x80) {
+                c = '?';
+                while (((unsigned char)*text & 0xc0) == 0x80) ++text;
+            }
+            line[n++] = c >= 32 ? (char)c : ' ';
+        }
+        fit = n;
+        while (fit && TextLength(rp, line, fit) > width - 8) --fit;
+        if (fit) {
+            Move(rp, x + (width - TextLength(rp, line, fit)) / 2, baseline);
+            Text(rp, line, fit);
+        }
+        while (*text && *text != '\n') ++text;
+        if (*text) ++text;
+        baseline += rp->Font->tf_YSize;
+    }
+    WaitBlit();
 }
 
 void display_set_status(amiga_display *d, const char *text)

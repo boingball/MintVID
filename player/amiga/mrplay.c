@@ -28,6 +28,7 @@
 #include "../core/mr_dv.h"
 #include "../core/mr_dither.h"
 #include "../core/mr_media_clock.h"
+#include "../core/mr_srt.h"
 #include "../core/mr_play_options.h"
 #include "../core/mr_micro_rescue.h"
 #include "../core/mr_muldiv64.h"
@@ -473,9 +474,17 @@ static uint64_t monotonic_us(void);
 static uint64_t benchmark_first_picture_begin_us, benchmark_first_picture_us;
 static uint64_t benchmark_seek_begin_us, benchmark_max_seek_us;
 static unsigned benchmark_completed_seeks;
+static mr_srt *subtitles;
+
+static void close_subtitles(void)
+{
+    mr_srt_close(subtitles);
+}
 
 static void player_first_frame_presented(amiga_display *disp, int64_t pts_us)
 {
+    if (subtitles && pts_us >= 0)
+        display_show_subtitle(disp, mr_srt_at(subtitles, (uint64_t)pts_us));
     if (benchmark_first_picture_begin_us) {
         benchmark_first_picture_us = monotonic_us() - benchmark_first_picture_begin_us;
         benchmark_first_picture_begin_us = 0;
@@ -2517,6 +2526,7 @@ int main(int argc, char **argv)
     int no_audio = 0;       /* --no-audio: skip the decoder/Paula entirely   */
     int no_video = 0;       /* --no-video: audio only, no decoder/display    */
     int info_only = 0;
+    const char *subtitle_path = NULL;
     int decoder_opened;     /* a decoder for the stream's fourcc took it     */
     int audio_mono = 0;     /* --audio-mono: decode one channel, not two     */
     mr_audio_output audio_out = MR_AUDIO_OUT_PAULA; /* --audio-out=, --ahi-unit= */
@@ -2637,6 +2647,7 @@ int main(int argc, char **argv)
                "[--mpeg2-speed=quality|fast|auto] "
                "[--audio-rate=normal|low] [--no-audio] [--no-video] [--audio-mono] "
                "[--no-videocore] "
+               "[--srt=FILE] "
                "[--audio-out=paula|ahi] [--ahi-unit=0..3] "
                "[--info|--time|--benchmark] [--live-diag] [--audio-diag] [--throughput|--no-throughput] "
                "[--tls=1.2|1.3]\n");
@@ -2796,6 +2807,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--no-audio")) no_audio = 1;
             else if (!strcmp(argv[i], "--no-video")) no_video = 1;
             else if (!strcmp(argv[i], "--info")) info_only = 1;
+            else if (!strncmp(argv[i], "--srt=", 6)) subtitle_path = argv[i] + 6;
             /* Software decoding only: hide the hardware decoders. */
             else if (!strcmp(argv[i], "--no-videocore"))
                 mr_codec_set_hw_enabled(0);
@@ -2833,6 +2845,15 @@ int main(int argc, char **argv)
         return mrplay_exit(5);
     }
     if (benchmark) benchmark_first_picture_begin_us = monotonic_us();
+    if (subtitle_path && !info_only && !no_video) {
+        subtitles = mr_srt_open(subtitle_path);
+        if (!subtitles) {
+            printf("cannot read SRT subtitles: %s\n", subtitle_path);
+            return mrplay_exit(10);
+        }
+        atexit(close_subtitles);
+        display_set_subtitles(1);
+    }
     display_set_fullscreen(fullscreen);
     if (!mr_http_options_init(&http_options, user_agent, referer)) {
         printf("invalid HTTP options: %s\n", mr_source_last_error());
@@ -5787,6 +5808,7 @@ drain_decoded_output:
             printf("Kalms conversion: %lu ms\n", blit_ms);
     }
 
+    if (subtitles) display_show_subtitle(disp, NULL);
     if (!quit && !auto_close_eof) {
         printf("played %d frames - press ESC or close the window to exit\n",
                frames);

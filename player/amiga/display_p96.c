@@ -116,6 +116,7 @@ static int p96_fmt_bytes(p96_fmt fmt)
 
 typedef struct {
     struct Window *win;
+    mr_subtitle_band subtitle;
     struct Screen *screen;
     struct Screen *retired_screen;
     int            bl, bt;
@@ -551,13 +552,13 @@ static void p96_rebuild_geometry(p96_state *s, const char *reason)
      * exactly 1:1 and let the fast BGR row-copy path handle presentation.
      * Only videos larger than the available private mode are downscaled.
      */
-    if (s->source_w <= s->iw && s->source_h <= s->ih) {
+    if (s->source_w <= s->iw && s->source_h <= display_video_height(s->ih)) {
         fit.w = s->source_w;
         fit.h = s->source_h;
         fit.x = (s->iw - fit.w) / 2;
-        fit.y = (s->ih - fit.h) / 2;
+        fit.y = (display_video_height(s->ih) - fit.h) / 2;
     } else {
-        fit = mr_aspect_fit(s->source_w, s->source_h, s->iw, s->ih);
+        fit = mr_aspect_fit(s->source_w, s->source_h, s->iw, display_video_height(s->ih));
     }
 
     scale_map_changed = (fit.w != s->cached_dst_w ||
@@ -595,6 +596,7 @@ static void p96_rebuild_geometry(p96_state *s, const char *reason)
     s->cached_dst_h  = s->dh;
     s->cached_bitmap = bm;
     s->geometry_valid = 1;
+    s->subtitle.valid = 0;
     if (scale_map_changed || bm_changed) {
         if (s->screen && s->fmt != P96_FMT_NONE)
             clear_pixel_rect(bm, s->fmt, 0, 0, s->iw, s->ih);
@@ -1064,12 +1066,12 @@ static int p96_present_size(void *h, int src_w, int src_h, int *w, int *hh)
     p96_state *s = (p96_state *)h;
     mr_aspect_rect fit;
     if (!s || src_w <= 0 || src_h <= 0) return 0;
-    if (src_w <= s->iw && src_h <= s->ih) {
+    if (src_w <= s->iw && src_h <= display_video_height(s->ih)) {
         *w = src_w;
         *hh = src_h;
         return 1;
     }
-    fit = mr_aspect_fit(src_w, src_h, s->iw, s->ih);
+    fit = mr_aspect_fit(src_w, src_h, s->iw, display_video_height(s->ih));
     *w = fit.w;
     *hh = fit.h;
     return 1;
@@ -1235,6 +1237,13 @@ static void p96_status(void *h, const char *text)
     SetWindowTitles(s->win, (CONST_STRPTR)s->title, (CONST_STRPTR)~0UL);
 }
 
+static void p96_subtitle(void *h, const char *text)
+{
+    p96_state *s = h;
+    display_draw_subtitle(s->win, s->bl, s->bt + s->ih, s->iw,
+                          text, &s->subtitle);
+}
+
 static void p96_close(void *h)
 {
     p96_state *s = (p96_state *)h;
@@ -1284,6 +1293,7 @@ const display_backend backend_p96 = {
     .poll = p96_poll,
     .close = p96_close,
     .status = p96_status,
+    .subtitle = p96_subtitle,
     .wait_mask = p96_wait_mask,
     .toggle_fullscreen = p96_toggle_fullscreen,
     .present_size = p96_present_size,

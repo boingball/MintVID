@@ -168,6 +168,8 @@ void display_set_copper_vdouble(int on);
  * Must be called before display_open() to capture init diagnostics. */
 void display_set_timing_mode(int on);
 void display_set_fullscreen(int on);
+void display_set_subtitles(int on);
+void display_show_subtitle(amiga_display *d, const char *text);
 /* RTG private screens normally try 16-bit modes first, for the least memory
  * traffic when the 68k writes every pixel. With this set they try 32-bit,
  * then 24-bit, then 16-bit: for a decoder that converts on other hardware,
