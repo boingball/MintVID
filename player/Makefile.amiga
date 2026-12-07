@@ -27,9 +27,9 @@
 #   make -f Makefile.amiga AMIGA_GCC=/home/me/amiga/bin/m68k-amigaos-gcc
 #
 # CPU defaults to the baseline 68030 build. CPU=68040 and CPU=68060 are
-# explicit performance builds; `release` creates all three without changing
-# which binary a normal `make` produces. The core is integer-only and does not
-# require an FPU.
+# explicit performance builds. CPU=68020 uses the baseline kernels with an
+# assembler instruction check for that CPU. The core is integer-only and
+# does not require an FPU. BUILD_020=1 adds that optional drawer to packaging.
 #
 # MintAMP's hand-asm (real/amiga_m68k_polyphase.S etc.) is linked in
 # automatically for CPU=68030/68040 - the same asm bundle MintAMP's own
@@ -697,6 +697,7 @@ clean:
 # same directory - MintVID and the -GT set both fail over to loading them
 # from PROGDIR:/beside themselves.
 RELEASE_DIR ?= release
+BUILD_020 ?= 0
 RELEASE_LICENSE_DIR := $(RELEASE_DIR)/LICENSES
 RELEASE_PROGRAMS := MintVID mrplay iptvgui ytgui MintVID-GT iptvgui-GT ytgui-GT mr_decode mrbench
 
@@ -713,8 +714,8 @@ define build_release_cpu
 	else \
 		echo "NOTE: amiga/icons/MintVID.info not found - copy the MintVID icon into $(RELEASE_DIR)/MintVID$(2)/ by hand"; \
 	fi
-	@if [ -f amiga/icons/MintVID$(2).info ]; then \
-		cp amiga/icons/MintVID$(2).info "$(RELEASE_DIR)/MintVID$(2).info"; \
+	@if [ -f amiga/icons/MintVID$(if $(3),$(3),$(2)).info ]; then \
+		cp amiga/icons/MintVID$(if $(3),$(3),$(2)).info "$(RELEASE_DIR)/MintVID$(2).info"; \
 	else \
 		echo "NOTE: amiga/icons/MintVID$(2).info not found - copy the MintVID$(2) drawer icon into $(RELEASE_DIR)/ by hand"; \
 	fi
@@ -737,6 +738,9 @@ release:
 	@# existing release/ from before that change, instead of actually
 	@# reflecting the current build.
 	rm -rf $(RELEASE_DIR)
+ifeq ($(BUILD_020),1)
+	$(call build_release_cpu,68020,020,030)
+endif
 	$(call build_release_cpu,68040,040)
 	$(call build_release_cpu,68060,060)
 	$(call build_release_cpu,68030,030)

@@ -676,7 +676,10 @@ ReAction and GadTools controllers now remember the last drawer a video was
 picked from (`ENVARC:MintVID.lastdir`) and reopen there next time. On launch, `mrplay`
 also reports the container type, video codec/FourCC, dimensions, frame rate and
 audio format to its console, which is useful metadata when testing unfamiliar
-files. Once a file starts playing, the same Info: field also mirrors a live
+files. Run `mrplay file.mkv --info` to inspect the container, video resolution,
+frame rate, audio sample rate, channel count and seek availability without
+starting playback. A registered decoder is a format match. Individual streams
+can still use unsupported codec options. Once a file starts playing, the same Info: field also mirrors a live
 playhead - `H:MM:SS`/`M:SS` in the current stream's own timeline, refreshed
 about once a second - for local files and any stream played through the
 IPTV/YouTube browsers, so seeking with cursor left/right shows where you

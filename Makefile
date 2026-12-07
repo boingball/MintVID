@@ -40,6 +40,7 @@ release: submodules
 	@# These icons were snapped at only 64 px high; make release copies 120 px
 	@# high while preserving their saved X/Y position and 265 px width.
 	@for icon in \
+		player/release/MintVID020.info \
 		player/release/MintVID030.info \
 		player/release/MintVID040.info \
 		player/release/MintVID060.info \
