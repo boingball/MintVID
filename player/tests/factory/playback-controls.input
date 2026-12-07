@@ -1,0 +1,12 @@
+wait-text out/stdout.txt playing:.*ESC=quit 35
+key space
+wait-text out/stdout.txt playback:.paused.\(queued.video=0\) 12
+mark pause-with-empty-queue
+wait 0.5
+key space
+wait-text out/stdout.txt playback:.resumed 12
+wait 2
+key Right
+wait-text out/stdout.txt seek:.received.FWD,.can_seek=1 12
+wait 5
+key Escape
