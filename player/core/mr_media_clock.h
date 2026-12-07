@@ -39,4 +39,9 @@ uint64_t current_media_clock_us(media_clock *mc, int have_audio,
                                 int starved, uint64_t audio_raw,
                                 int want_time);
 
+/* At EOF after audio drains, continue the final video frames from the last
+ * audio sample's media time. A seek or rewind must rebase the clock. */
+uint64_t media_clock_tail_us(media_clock *mc, uint64_t audio_raw,
+                             uint64_t now, uint64_t *mono_base);
+
 #endif

@@ -122,6 +122,11 @@ void audio_set_running(mr_audio *a, int running)
     if (a) a->ops->set_running(a, running);
 }
 
+void audio_set_input_finished(mr_audio *a, int finished)
+{
+    if (a) a->input_finished = finished != 0;
+}
+
 void audio_set_volume(mr_audio *a, int volume)
 {
     if (a) a->ops->set_volume(a, volume);
@@ -129,5 +134,8 @@ void audio_set_volume(mr_audio *a, int volume)
 
 void audio_flush(mr_audio *a)
 {
-    if (a) a->ops->flush(a);
+    if (a) {
+        a->input_finished = 0;
+        a->ops->flush(a);
+    }
 }

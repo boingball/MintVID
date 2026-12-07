@@ -525,7 +525,7 @@ static void audio_pump(paula_audio *a)
             if (active_ms < a->minimum_active_ms)
                 a->minimum_active_ms = active_ms;
         }
-        if (a->running && active == 0) {
+        if (a->running && active == 0 && !a->base.input_finished) {
             if (!a->hardware_starved) {
                 a->hardware_starvations++;
                 a->hardware_starved = 1;

@@ -2361,6 +2361,7 @@ static int play_audio_only(mr_demux *dx, const mr_audio_info *ai,
             if (deferred_player_event == MR_EV_QUIT) { quit = 1; break; }
             if (st != MR_OK) {
                 eof = 1;
+                audio_set_input_finished(audio, 1);
                 if (ui.diagnostic) {
                     audio_only_report(&ui, "demux-stop");
                     ui.demux_stopped = 1;
@@ -2410,6 +2411,7 @@ static int play_audio_only(mr_demux *dx, const mr_audio_info *ai,
             if (eof && audio_starved(audio)) {
                 if (!loop) break;
                 audio_set_running(audio, 0);
+                audio_set_input_finished(audio, 0);
                 mr_demux_rewind(dx);
                 mr_audio_decoder_reset(adec);
                 running = eof = 0;
@@ -4080,7 +4082,12 @@ int main(int argc, char **argv)
             starved = audio ? audio_starved(audio) : 1;
             audio_elapsed_raw_us = audio ? audio_elapsed_us(audio) : 0;
             mono_media_clock_us = now - mono_base_us;
-            if (audio) {
+            if (audio && input_eof && starved) {
+                master_clock_us = media_clock_tail_us(&mc, audio_elapsed_raw_us,
+                                                      now, &mono_base_us);
+                mono_media_clock_us = master_clock_us;
+                audio_media_clock_us = master_clock_us;
+            } else if (audio) {
                 audio_media_clock_us = current_media_clock_us(
                     &mc, 1, starved, audio_elapsed_raw_us, want_time && !benchmark);
                 master_clock_us = audio_media_clock_us;
@@ -4316,7 +4323,12 @@ int main(int argc, char **argv)
             starved = audio ? audio_starved(audio) : 1;
             audio_elapsed_raw_us = audio ? audio_elapsed_us(audio) : 0;
             mono_media_clock_us = now - mono_base_us;
-            if (audio) {
+            if (audio && input_eof && starved) {
+                master_clock_us = media_clock_tail_us(&mc, audio_elapsed_raw_us,
+                                                      now, &mono_base_us);
+                mono_media_clock_us = master_clock_us;
+                audio_media_clock_us = master_clock_us;
+            } else if (audio) {
                 audio_media_clock_us = current_media_clock_us(
                     &mc, 1, starved, audio_elapsed_raw_us, want_time && !benchmark);
                 master_clock_us = audio_media_clock_us;
@@ -4535,6 +4547,7 @@ int main(int argc, char **argv)
 
         if (input_eof && !qcount && loop) {
             if (audio) audio_set_running(audio, 0);
+            audio_set_input_finished(audio, 0);
             mr_demux_rewind(dx);
             if (mr_decoder_reset(&dec) != MR_OK ||
                 !apply_h264_speed(&dec, h264_speed, 0)) break;
@@ -4803,6 +4816,7 @@ int main(int argc, char **argv)
                      * that turns out to be a clean end of stream or the
                      * start of a stall/reconnect. */
                     input_eof = 1;
+                    audio_set_input_finished(audio, 1);
                     live_diag_report(&trace, "demux-stopped");
                 }
                 else if (!pkt.is_video) {

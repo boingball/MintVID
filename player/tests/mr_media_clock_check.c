@@ -63,6 +63,19 @@ int main(void)
     ok &= expect("signed mapping frozen",
                  current_media_clock_us(&mc, 1, 1, 5120000, 0), 1120000);
 
+    {
+        uint64_t wall_base = 0;
+        ok &= expect("audio EOF anchors the video tail",
+                     media_clock_tail_us(&mc, 5130000, 9000000, &wall_base),
+                     1130000);
+        ok &= expect("video tail advances without further audio",
+                     media_clock_tail_us(&mc, 5130000, 9040000, &wall_base),
+                     1170000);
+        media_clock_rebase(&mc, 5130000, 0);
+        ok &= expect("rewind restores audio clock",
+                     current_media_clock_us(&mc, 1, 0, 5150000, 0), 20000);
+    }
+
     if (!ok) return 1;
     puts("media clock underrun/resume checks passed");
     return 0;
