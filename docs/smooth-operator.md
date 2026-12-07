@@ -15,7 +15,7 @@ Issue #246 describes a PiStorm A500 with a Pi 3A+ freezing at Connecting to stre
 | Audio | PCM, MP2, MP3, AAC-LC (including TS ADTS and LATM) and AC-3 with fixed-point stereo downmix. Paula is the default with optional AHI and Paula fallback. Supported decoders can request mono. Paula can lower the playback rate and use the existing low-rate decode paths. |
 | Displays | OCS/ECS chipset modes including EHB/HAM6 where supported, AGA including HAM8, laced and 2x options, CD32 Akiko C2P, Kalms C2P with a portable graphics.library path, ordinary CGX/P96 RTG, and optional P96 overlay. Backend and pixel-format support depend on the screen and driver. |
 | Networking | HTTP(S), redirects, byte ranges, a rewind cache, HLS live/VOD and variant selection, optional background read-ahead, IPTV directory and M3U handling, compatible public YouTube streams, and experimental Twitch. Direct MOV/AVI byte seeking needs a range-capable finite resource. Chunked TS can play sequentially. |
-| Controls | ReAction and GadTools frontends, keyboard play/pause/seek/quit, speed choices, preserved aspect for fitted output, resizable RTG windows, fullscreen, media metadata, playhead and last-used file drawer. Seek availability follows the demuxer and input indexing. CD32 Akiko is the C2P processor. Controller navigation is a separate item. |
+| Controls | ReAction and GadTools frontends, keyboard play/pause/seek/quit, speed choices, preserved aspect for fitted output, resizable RTG windows, fullscreen, media metadata, playhead and last-used file drawer. Both controllers have a playlist with file selection, add/remove and M3U load/save. Seek availability follows the demuxer and input indexing. CD32 Akiko is the C2P processor. Controller navigation is a separate item. |
 | CPU tiers | The baseline distributes 68030, 68040 and 68060 builds. The OS 3.0 UI path uses GadTools. The Testing candidate adds an optional 68020 drawer for expanded machines. Stock 68000 and 2 MB systems are outside that footprint. |
 
 See [README.md](../README.md), [DESIGN.md](../DESIGN.md) and the [legacy codec notes](../README.md#vlc-era-video-compatibility-wave-1) for per-format limits.
@@ -61,7 +61,7 @@ Each cell is the median of five alternating runs of 400 frames in 16-row strips,
 | Factory configuration | Result |
 | --- | --- |
 | A1200/030 with Workbench 3.2.2.1 | Baseline six-codec matrix passed. Publisher Workbench GUI smoke passed for the first Testing package. |
-| A4000/040, AGA, H.264/AAC | Pause while the queue was empty, resume, indexed right-arrow seek and Escape passed. First picture took 3,666 ms, seek to picture took 1,241 ms and Paula recorded 33 starvations in the run with scripted controls. |
+| A4000/040, AGA, H.264/AAC | Pause while the queue was empty, resume, indexed right-arrow seek and Escape passed on both Testing packages. The four-CPU package reached the first picture after 2,854 ms and landed a seek in 951 ms, with 30 recorded audio starvations in the run. |
 | A4000/040, Picasso96 | Cinepak displayed all 24 frames in P96 fullscreen. The initial default-window run selected AGA because the Workbench public screen did not provide the required RTG mode. |
 | A1200/060, HAM6 | Cinepak displayed all 24 frames using the Kalms HAM6 path. This profile does not model a physical 50 MHz board. |
 | A1200/68EC020, Kickstart 3.2.2, 8 MB Fast RAM | Cinepak displayed all 24 frames on the ROM-only boot. The player's chipset capabilities reported ECS-compatible 5-plane output in this environment. `--info` correctly probed the MKV fixture without opening a display. |
@@ -70,6 +70,12 @@ Each cell is the median of five alternating runs of 400 frames in 16-row strips,
 | Corrupt AVI and truncated MKV | Both returned code 10 to the Shell without a crash or stuck requester. |
 
 The 68020 compiler target selects the existing baseline C2P kernel and assembles it with `-m68020`. The ROM-only player's status port now works without an assigned `T:` snapshot directory. `--info` reports the registered decoder, video geometry, frame-rate fraction, audio rate and channel count, and seek availability. The existing September 2026 [physical 68060 at 50 MHz results](68060-50mhz-performance.md) remain the real-hardware baseline.
+
+The publisher placed revision `430e552d` in `Builds/MintVID/Testing/1.5.0_261207-1905-test`. Its four checks passed on 020 with Fast RAM, 030 Workbench, 040 Picasso96 fullscreen and 060 HAM6. The publisher's `BuildInfo` and JSON record the exact toolchain and profile. The packaged 040 player also passed four sequential open/play/close cycles in the same Workbench snapshot. The post-warmup and final samples showed the same available Chip and Fast RAM.
+
+The five-minute Cinepak/PCM file reached EOF on the 040 Picasso96 profile. It decoded 3,600 pictures, showed 3,365, dropped 235, and recorded one hardware starvation and zero FIFO sample drops. The scheduler elapsed time was 300.039 s. The P96 overlay was unavailable in these runs, and the plain P96 backend opened successfully. The 060 MPEG-1/MP2 endurance test timed out at 650 s. A shorter diagnostic run made slow progress and showed repeated Paula starvation. The physical baseline retains MPEG-1/2 as a priority for testing.
+
+On the packaged 040 binary in AGA, the short Cinepak/PCM clip displayed all 144 pictures. A separate Paula recording detected the 1 kHz tone at 998.7 Hz. In the combined capture, restricting the video to the centre of the AGA canvas and trimming the first three seconds eliminated the Workbench-to-player screen transition. The content detector matched 11 flash/tone pairs and measured audio 46.2 ms ahead of video on average, with a 6.8 ms standard deviation. The uncropped automatic check failed to pair the events. The short, capture-dependent measurement supplies a repeatable starting point. Measuring drift over several minutes needs a correspondingly long capture.
 
 ## Optional hardware decoding and comparable players
 
@@ -85,9 +91,12 @@ The 68020 compiler target selects the existing baseline C2P kernel and assembles
 ```sh
 player/tools/factory_benchmark.sh baseline /path/to/base/mrplay a1200-030-ks322 /tmp/mintvid-base
 player/tools/factory_benchmark.sh candidate /path/to/new/mrplay a1200-030-ks322 /tmp/mintvid-new
+player/tools/factory_playback_checks.sh /path/to/new/MintVID040/mrplay /tmp/mintvid-corpus /tmp/mintvid-regressions
 ```
 
-Use matching tools, profiles and inputs for comparisons. `MINTVID_BACKEND` overrides the normal `--aga --c2p` arguments. Each run leaves JSON with app elapsed, stage timings, frame counts, launch phases and available memory and host resources. The new `--benchmark` lines include output rate, time from argument parsing to the first presented picture, Paula/AHI starvation counts and time from an accepted seek request to the next picture. The scheduler's elapsed and presentation counts exclude EOF drain. Keep those counts separate when reporting FPS. Host CPU usage and emulator RSS describe the lab host. They do not measure guest CPU utilisation or peak guest RAM. Flash/tone recordings are needed to measure A/V offset and drift.
+Use matching tools, profiles and inputs for comparisons. `MINTVID_BACKEND` overrides the normal `--aga --c2p` arguments. Each run leaves JSON with app elapsed, stage timings, frame counts, launch phases and available memory and host resources. The new `--benchmark` lines include output rate, time from argument parsing to the first presented picture, Paula/AHI starvation counts and time from an accepted seek request to the next picture. The scheduler's elapsed and presentation counts exclude EOF drain. Keep those counts separate when reporting FPS. Host CPU usage and emulator RSS describe the lab host. Guest CPU utilisation and peak guest RAM require guest measurements.
+
+For the AGA flash/tone analysis, capture the complete `sync-pcm.avi` playback with `amiga test run --video 22 --encoder software`. Use `ffmpeg -ss 3 -i video.mkv -t 14 -vf 'crop=iw/4:ih/4' -c:a flac cropped.mkv` for the tested 1280×800 capture and run `amiga video avsync cropped.mkv --json`. Adjust the crop and time range for a different screen or launch time.
 
 `player/tests/factory/playback-controls.input` reproduces the startup pause, resume and seek check against `seek-vbr.mkv --aga --c2p --benchmark --loop`. The host checks `make -C player check check-audio check-planar-modes` passed on the baseline, and the candidate scaler and planar checks passed after the change. The HTTP suite adds deterministic per-block delays to the existing interruption and HLS fixtures. It verified all 50 MPEG-2 reference frames across delayed chunking and a connection drop followed by a nonzero Range request. This test exercises the host HTTP library and demuxer. AmiSSL, audio continuity and reconnects on the Amiga client require separate validation.
 
@@ -104,4 +113,6 @@ Use matching tools, profiles and inputs for comparisons. `MINTVID_BACKEND` overr
 
 ## Outstanding work
 
-SRT subtitles, selectable audio tracks, native resume positions, general play queues, chapter navigation, expanded scaling/overscan controls, CD32 controller playback, favourites/recent files, an on-screen statistics view, screenshot capture, and unified error presentation remain open. Internet radio and adaptive switching need format and state coverage beyond the existing audio-only and HLS modes. Hardware-stage profiling on a real 68k, exhaustive CPU/display compatibility, long-run A/V drift, memory high-water marks, repeat open/close, and latency/interruption sweeps are separate acceptance items.
+Native `mrplay` still needs SRT subtitles, selectable audio tracks, saved resume positions and chapter navigation. The separate `mrberry` path already has implementations for these features in its own UI, Matroska extensions and overlay. Its parsing and on-screen display boundaries provide a starting point for native support.
+
+Playlist auto-advance, expanded scaling/overscan controls, CD32 controller playback, favourites/recent files, an on-screen statistics view, screenshot capture and unified error presentation remain open. Internet radio and adaptive switching need format and state coverage beyond the existing audio-only and HLS modes. Physical 68k profiling, exhaustive CPU/display compatibility, long-run A/V drift, memory high-water marks, and native client latency/interruption sweeps are separate acceptance items.
