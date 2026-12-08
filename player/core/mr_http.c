@@ -64,6 +64,7 @@
 #define HTTP_CHUNK_LINE_MAX 128
 #define HTTP_PRELOAD_LIMIT (512UL * 1024)
 #define HTTP_PRELOAD_RESUMES 32
+#define HTTP_BUFFERED_RESUMES 8
 /* Read-ahead / rewind window. Presentation-order delivery makes streaming
  * alternate reads between a file's video-chunk and audio-chunk regions, and the
  * proactive drain below keeps this window filled forward so playback runs from
@@ -2319,7 +2320,8 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
 {
     http_source *h;
     unsigned char *buf = NULL;
-    size_t total = 0, cap = 0;
+    size_t total = 0, cap = 0, resume_offset = 0;
+    unsigned resumes = 0;
     int ok = 0;
     clock_t fetch_start = 0, body_start = 0;
     if (out) *out = NULL;
@@ -2375,6 +2377,7 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
     for (;;) {
         int n;
         size_t want;
+        if (h->response_left_known && !h->response_left) break;
         if (total == cap) {
             unsigned char *grown;
             size_t next;
@@ -2402,7 +2405,19 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
         want = cap - total;
         if (want > 16384) want = 16384;
         n = copy_response_bytes(h, buf + total, want);
-        if (n <= 0) break;
+        if (n <= 0) {
+            /* The HLS worker buffers an entire response. A finite body can
+             * resume within the same allocation, provided every preceding
+             * response transferred some data and Stop has not cancelled it. */
+            if (!h->interrupted && h->response_left_known && h->response_left &&
+                total > resume_offset && resumes < HTTP_BUFFERED_RESUMES &&
+                begin_response(h, total)) {
+                resume_offset = total;
+                ++resumes;
+                continue;
+            }
+            break;
+        }
         /* one line per 32 KB is plenty for a status bar */
         if ((total + (size_t)n) / 32768u != total / 32768u)
             mr_http_progress("Downloading from %s: %lu KB",
@@ -2410,7 +2425,8 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
                              (unsigned long)((total + (size_t)n) / 1024u));
         total += (size_t)n;
     }
-    if (!total || (h->response_left_known && h->response_left) ||
+    if (h->interrupted || !total ||
+        (h->response_left_known && (h->response_left || total != h->total_len)) ||
         (!h->response_left_known && h->chunked && !h->chunk_done)) {
         mr_source_set_error("HTTP text response ended before completion");
         goto done;

@@ -84,6 +84,8 @@ if test "$mode" = http; then
     ./mr_source_buffer_check "$base/media/test_mpeg2.ts"
     ./mr_source_buffer_check "$base/jitter/drop/media/test_h264_high.mp4" \
         tests/assets/test_h264_high.mp4
+    ./mr_source_buffer_check "$base/jitter/drop/media/test_h264_high.mp4" \
+        tests/assets/test_h264_high.mp4 --buffered
     ./mr_youtube_check "$base/media/hls/youtube.html"
     ./mr_youtube_check "$base/chunked/media/hls/youtube.html"
     long_token=$(awk 'BEGIN { for (i=0; i<1500; i++) printf "x" }')
