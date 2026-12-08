@@ -586,6 +586,7 @@ void display_draw_subtitle(struct Window *win, int x, int bottom, int width,
     baseline = top + 2 + rp->Font->tf_Baseline;
     while (text && *text && baseline < bottom - 1) {
         char line[96];
+        struct TextExtent extent;
         unsigned n = 0, fit;
         while (*text && *text != '\n' && n < sizeof line) {
             unsigned c = (unsigned char)*text++;
@@ -598,10 +599,10 @@ void display_draw_subtitle(struct Window *win, int x, int bottom, int width,
             }
             line[n++] = c >= 32 ? (char)c : ' ';
         }
-        fit = n;
-        while (fit && TextLength(rp, (CONST_STRPTR)line, fit) > width - 8) --fit;
+        fit = n ? TextFit(rp, (CONST_STRPTR)line, n, &extent, NULL, 1,
+                          width - 8, rp->Font->tf_YSize) : 0;
         if (fit) {
-            Move(rp, x + (width - TextLength(rp, (CONST_STRPTR)line, fit)) / 2, baseline);
+            Move(rp, x + (width - extent.te_Width) / 2, baseline);
             Text(rp, (CONST_STRPTR)line, fit);
         }
         while (*text && *text != '\n') ++text;

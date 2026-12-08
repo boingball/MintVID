@@ -475,6 +475,11 @@ static uint64_t monotonic_us(void);
 static uint64_t benchmark_first_picture_begin_us, benchmark_first_picture_us;
 static uint64_t benchmark_seek_begin_us, benchmark_max_seek_us;
 static unsigned benchmark_completed_seeks;
+static int benchmark_video;
+static uint64_t benchmark_last_present_us, benchmark_present_gap_us;
+static uint64_t benchmark_subtitle_us, benchmark_subtitle_max_us;
+static unsigned long benchmark_subtitle_calls;
+static uint64_t benchmark_pcm_sink_us;
 static mr_srt *subtitles;
 
 static void close_subtitles(void)
@@ -484,8 +489,22 @@ static void close_subtitles(void)
 
 static void player_first_frame_presented(amiga_display *disp, int64_t pts_us)
 {
-    if (subtitles && pts_us >= 0)
+    uint64_t shown = benchmark_video ? monotonic_us() : 0;
+    if (benchmark_video) {
+        uint64_t gap = shown - benchmark_last_present_us;
+        if (benchmark_last_present_us && gap > benchmark_present_gap_us)
+            benchmark_present_gap_us = gap;
+        benchmark_last_present_us = shown;
+    }
+    if (subtitles && pts_us >= 0) {
         display_show_subtitle(disp, mr_srt_at(subtitles, (uint64_t)pts_us));
+        if (benchmark_video) {
+            uint64_t elapsed = monotonic_us() - shown;
+            benchmark_subtitle_us += elapsed;
+            if (elapsed > benchmark_subtitle_max_us) benchmark_subtitle_max_us = elapsed;
+            benchmark_subtitle_calls++;
+        }
+    }
     if (benchmark_first_picture_begin_us) {
         benchmark_first_picture_us = monotonic_us() - benchmark_first_picture_begin_us;
         benchmark_first_picture_begin_us = 0;
@@ -780,12 +799,13 @@ static void trace_phase(scheduler_trace *trace, const char *phase)
  * Present the queue's front frame if it is due, from inside a service pump.
  *
  * Runs only while the main loop has released the queue (vp->released) for a
- * blocking fetch, so it never contends with the loop's own presentation path.
+ * blocking fetch or decoder call, so it never contends with the loop's own
+ * presentation path.
  * It mirrors the scheduler's media-clock derivation and its "drop frames more
  * than a period overdue, keep the newest" policy, so presenting here looks
  * identical to presenting from the loop - it just happens while the one task is
- * otherwise stuck in recv(). At most one frame is blitted per call; the loop
- * re-reads qhead/qcount when the fetch returns. `presenting` swallows the nested
+ * otherwise waiting on I/O or decoding. At most one frame is blitted per
+ * call. The loop re-reads qhead/qcount on return. `presenting` swallows the nested
  * service call display_show_rgb's own pump triggers.
  */
 static void present_service_frame(video_presenter *vp)
@@ -1641,8 +1661,10 @@ static long frame_ticks(unsigned long rate, unsigned long scale)
 static void decoded_audio_sink(void *user, const int16_t *pcm,
                                unsigned frames, unsigned channels)
 {
+    uint64_t start = benchmark_video ? monotonic_us() : 0;
     audio_write_s16((mr_audio *)user, (const short *)pcm, frames,
                     (int)channels);
+    if (benchmark_video) benchmark_pcm_sink_us += monotonic_us() - start;
 }
 
 #define H264_ADAPTIVE (-2)
@@ -2901,6 +2923,7 @@ int main(int argc, char **argv)
         return mrplay_exit(5);
     }
     if (benchmark) benchmark_first_picture_begin_us = monotonic_us();
+    benchmark_video = benchmark;
     if (subtitle_path && !info_only && !no_video) {
         subtitles = mr_srt_open(subtitle_path);
         if (!subtitles) {
@@ -4996,6 +5019,7 @@ int main(int argc, char **argv)
                 } else if (pkt.len) {
                     mr_status decode_status;
                     uint64_t decode_end;
+                    uint64_t display_before_decode;
                     uint64_t packet_clock_us = mono_media_clock_us;
                     int adaptive_h264 = h264_speed == H264_ADAPTIVE &&
                         codec == &mr_codec_h264;
@@ -5280,9 +5304,17 @@ int main(int argc, char **argv)
                     mr_h264_set_input_annexb(&dec, pkt.is_annexb);
                     mr_decoder_set_input(&dec, pkt.has_pts, pkt.pts_us,
                                          pkt.is_annexb);
+                    /* Decoder service hooks can present pictures whose
+                     * pixels already belong to the queue. Keep those
+                     * deadlines while one access unit is being decoded. */
+                    display_before_decode = stats.display_us;
+                    presenter.released = 1;
                     a = monotonic_us();
                     decode_status = mr_decoder_decode(&dec, pkt.data, pkt.len);
                     decode_end = monotonic_us();
+                    presenter.released = 0;
+                    if (stats.display_us - display_before_decode <= decode_end - a)
+                        a += stats.display_us - display_before_decode;
                     /* mr_h264_frame_timing()'s fields only ever feed the
                      * --time stats report below; when timing isn't enabled
                      * h264_decode() never populates them (they read back as
@@ -5919,12 +5951,21 @@ drain_decoded_output:
         printf("benchmark rates: decoded=%lu.%02lu fps presented=%lu.%02lu fps\n",
                decoded_fps / 100, decoded_fps % 100,
                presented_fps / 100, presented_fps % 100);
+        printf("benchmark cadence: max-picture-gap=%lu us\n",
+               (unsigned long)benchmark_present_gap_us);
+        if (benchmark_subtitle_calls)
+            printf("benchmark subtitles: calls=%lu total=%lu us max=%lu us\n",
+                   benchmark_subtitle_calls, (unsigned long)benchmark_subtitle_us,
+                   (unsigned long)benchmark_subtitle_max_us);
         if (!benchmark_first_picture_begin_us)
             printf("benchmark startup: first-picture=%lu ms\n",
                    (unsigned long)(benchmark_first_picture_us / 1000));
         if (audio)
             printf("benchmark audio: hardware-starvations=%lu fifo-dropped-samples=%lu\n",
                    audio_diag.hardware_starvations, audio_diag.fifo_dropped_samples);
+        if (benchmark_pcm_sink_us)
+            printf("benchmark PCM sink: total=%lu ms\n",
+                   (unsigned long)(benchmark_pcm_sink_us / 1000));
         if (benchmark_completed_seeks || benchmark_seek_begin_us)
             printf("benchmark seek: completed=%u max-to-picture=%lu ms pending=%u\n",
                    benchmark_completed_seeks,
