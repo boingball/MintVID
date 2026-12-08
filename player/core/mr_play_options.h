@@ -122,7 +122,8 @@ typedef enum {
     /* Turbo plus datamosh-style dropping of late P/B pictures - see
      * core/mr_h264.h's mr_h264_set_drop_nonsync(). Appended so saved
      * settings keep their existing values. */
-    MR_H264_PERF_SMOOSH
+    MR_H264_PERF_SMOOSH,
+    MR_H264_PERF_ADAPTIVE
 } mr_h264_performance;
 
 /* Paula output rate policy. NORMAL keeps the existing >28kHz halving

@@ -198,7 +198,7 @@ static const char *c2p_name(mr_c2p_mode c2p)
  * any other codec that has its own speed/quality lever - DV's
  * mr_dv_set_speed_mode() (core/mr_dv.h) today, see CLAUDE.md's "DV decode
  * speed" notes. Quality (the one mode a user picks specifically for best
- * output) maps to that codec's own quality mode; every other choice - Auto
+ * output) and Adaptive map to that codec's own quality mode. Other choices - Auto
  * included, since Auto's own H.264 resolution already defaults to Turbo,
  * see mrplay.c's effective_h264_speed() - maps to fast. Safe to apply
  * unconditionally regardless of what codec a given file turns out to be:
@@ -206,7 +206,7 @@ static const char *c2p_name(mr_c2p_mode c2p)
  * for a mismatched codec, the same way --h264-speed= already does. */
 static int mr_video_quality_prefers_fast(mr_h264_performance mode)
 {
-    return mode != MR_H264_PERF_QUALITY;
+    return mode != MR_H264_PERF_QUALITY && mode != MR_H264_PERF_ADAPTIVE;
 }
 
 static int append_playback_flags(char *out, size_t cap,
@@ -306,7 +306,9 @@ static int append_playback_flags(char *out, size_t cap,
                            o->h264_performance == MR_H264_PERF_TURBO_PLUS
                          ? "--h264-speed=turbo+" :
                            o->h264_performance == MR_H264_PERF_SMOOSH
-                         ? "--h264-speed=smoosh" : "--h264-speed=fast";
+                         ? "--h264-speed=smoosh" :
+                           o->h264_performance == MR_H264_PERF_ADAPTIVE
+                         ? "--h264-speed=adaptive" : "--h264-speed=fast";
         if (!append_option(out, cap, mode)) return 0;
     }
     /* Always explicit, like --throughput below: a GUI-launched session's
@@ -552,6 +554,8 @@ int mr_play_options_parse(mr_play_options *o, int argc, char **argv,
                 o->h264_performance = MR_H264_PERF_TURBO_PLUS;
             else if (!strcmp(value, "smoosh"))
                 o->h264_performance = MR_H264_PERF_SMOOSH;
+            else if (!strcmp(value, "adaptive"))
+                o->h264_performance = MR_H264_PERF_ADAPTIVE;
             /* TurboGT is a retired name, kept accepted here for scripts/
              * saved settings from before it collapsed onto Turbo's own
              * policy - see CLAUDE.md's H.264 TurboGT retirement notes. */
@@ -718,7 +722,8 @@ void mr_play_options_summary(const mr_play_options *o, char *out, size_t cap)
            o->h264_performance == MR_H264_PERF_FAST ? "Fast" :
            o->h264_performance == MR_H264_PERF_TURBO ? "Turbo" :
            o->h264_performance == MR_H264_PERF_TURBO_PLUS ? "Turbo+" :
-           o->h264_performance == MR_H264_PERF_SMOOSH ? "Smoosh" : "Auto";
+           o->h264_performance == MR_H264_PERF_SMOOSH ? "Smoosh" :
+           o->h264_performance == MR_H264_PERF_ADAPTIVE ? "Adaptive" : "Auto";
     audio_policy_text(o, audio, sizeof audio);
     if (mr_play_options_no_video(o)) {
         snprintf(out, cap,

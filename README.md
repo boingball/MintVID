@@ -648,10 +648,10 @@ a slow drive takes a long time to start, pick a smaller size or Off.
 **VQ (video quality) modes**
 
 The **VQ** chooser trades picture quality for decode speed. It mostly sets
-H.264's performance mode (`--h264-speed=`). For DV and MPEG-1/2, Quality
-decodes in full and every other choice picks that codec's fast mode: DC-only
-DV (`--dv-speed=fast`) or MPEG-1/2 B-frame skipping (`--mpeg2-speed=fast`).
-Turbo is the default:
+H.264's performance mode (`--h264-speed=`). For DV, Quality and Adaptive
+decode in full, while other choices use DC-only DV. For MPEG-1/2, Quality
+keeps every picture, Turbo+ skips B pictures, and the other modes skip
+B pictures when playback falls behind. Turbo is the default.
 
 | Mode | H.264 decoder policy | When to use it |
 |------|----------------------|----------------|
@@ -662,11 +662,12 @@ Turbo is the default:
 | **Turbo** | Fast policy plus B-frame skipping. | The default: extra speed while preserving the P-frame reference chain. |
 | **Turbo+** | Skips both P- and B-frames. | Last-resort keyframe/slideshow mode; not recommended for normal viewing. |
 | **Smoosh** | Turbo, plus P/B pictures that are already late are not decoded. | Streams with no B-frames, such as YouTube 360p. Motion smears until the next keyframe, but the video keeps moving and audio comes first. |
+| **Adaptive** | Quality reconstruction. Skips a late disposable B picture or skips one to protect audio when the stream supports it. | Progressive MP4 and Matroska on the software decoder. |
 
-Every mode from Balanced down also disables deblocking on keyframes: leaving
+Balanced, Fast, Turbo, Turbo+ and Smoosh also disable deblocking on keyframes: leaving
 some pictures undegraded made the decoder filter the others against stale
 per-macroblock deblocking parameters, which was both wrong and slow enough that
-Fast ran *slower* than Quality. Every mode below Quality is markedly faster
+Fast ran *slower* than Quality. Those modes are markedly faster
 than in 1.2.0; measured on a 320x180 CABAC stream, Fast by 53%, Turbo by 49%
 and Balanced by 30%, with Quality itself 8% faster at bit-identical output.
 

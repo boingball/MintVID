@@ -126,7 +126,7 @@ static unsigned mode_count;
  * threaded through every read_play_options() caller's argument list, since
  * there is exactly one of it for the life of the window. Row i is
  * skip_after_ms[i]; update_skip_after() greys it out whenever it would have
- * no effect (Video: All Frames, or VQ Smoosh). */
+ * no effect (Video: All Frames, VQ Smoosh or VQ Adaptive). */
 static Object *g_skip_after;
 static const unsigned skip_after_ms[] = {200, 500, 700, 1000, 1500, 2000};
 #define SKIP_AFTER_ROWS (sizeof skip_after_ms / sizeof skip_after_ms[0])
@@ -444,7 +444,7 @@ static void read_play_options(Object *mode, Object *c2p, Object *h264,
      * keeps row 2 from ever landing here when it wouldn't actually engage. */
     options->scale_2x = selected_scale >= 1;
     options->copper_vdouble = selected_scale == 2;
-    options->h264_performance = selected_h264 <= MR_H264_PERF_SMOOSH
+    options->h264_performance = selected_h264 <= MR_H264_PERF_ADAPTIVE
                               ? (mr_h264_performance)selected_h264
                               : MR_H264_PERF_AUTO;
     options->audio_rate = selected_audio_rate == 1
@@ -504,7 +504,8 @@ static void update_skip_after(Object *mode, Object *h264, Object *video_mode,
     if (!g_skip_after) return;
     SetGadgetAttrs((struct Gadget *)g_skip_after, window, NULL,
                    GA_Disabled, (no_video || selected_video_mode != 1 ||
-                                 selected_h264 == MR_H264_PERF_SMOOSH)
+                                 selected_h264 == MR_H264_PERF_SMOOSH ||
+                                 selected_h264 == MR_H264_PERF_ADAPTIVE)
                                 ? TRUE : FALSE,
                    TAG_DONE);
 }
@@ -1753,7 +1754,8 @@ int main(void)
         !add_chooser_node(&h264_modes, "Fast") ||
         !add_chooser_node(&h264_modes, "Turbo") ||
         !add_chooser_node(&h264_modes, "Turbo+") ||
-        !add_chooser_node(&h264_modes, "Smoosh"))
+        !add_chooser_node(&h264_modes, "Smoosh") ||
+        !add_chooser_node(&h264_modes, "Adaptive"))
         goto cleanup;
     if (!add_chooser_node(&skip_after_modes, "0.2s") ||
         !add_chooser_node(&skip_after_modes, "0.5s") ||
@@ -1823,7 +1825,7 @@ int main(void)
     initial_c2p = have_saved_options ? c2p_row(saved_options.c2p)
                                      : c2p_row(MR_C2P_KALMS);
     initial_h264 = have_saved_options &&
-                   saved_options.h264_performance <= MR_H264_PERF_SMOOSH
+                   saved_options.h264_performance <= MR_H264_PERF_ADAPTIVE
                  ? (ULONG)saved_options.h264_performance
                  : (ULONG)MR_H264_PERF_TURBO;
     initial_laced = have_saved_options && saved_options.laced ? TRUE : FALSE;

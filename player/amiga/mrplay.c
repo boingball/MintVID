@@ -1702,15 +1702,16 @@ static int apply_h264_speed(mr_decoder *dec, int requested, int verbose)
     const char *name;
     if (!dec || dec->codec != &mr_codec_h264) return 1;
     mode = effective_h264_speed(requested);
-    name = mode == MR_H264_SPEED_SMOOSH ? "Smoosh (Turbo + late P-frames dropped, datamosh)" :
+    name = requested == H264_ADAPTIVE ? "Adaptive (Quality, disposable B skip)" :
+           mode == MR_H264_SPEED_SMOOSH ? "Smoosh (Turbo + late P-frames dropped, datamosh)" :
            mode == MR_H264_SPEED_TURBO_PLUS ? "Turbo+ (PB-skip, keyframes only)" :
            mode == MR_H264_SPEED_TURBO ? "Turbo (B-skip, bilinear MC)" :
            mode == MR_H264_SPEED_FAST ? "Fast (bilinear MC)" :
            mode == MR_H264_SPEED_BALANCED ? "Balanced" : "Quality";
     if (!mr_h264_set_speed_mode(dec, mode)) return 0;
-    if (verbose || requested < 0)
+    if (verbose || requested == -1)
         printf("H.264 performance: %s%s\n", name,
-               requested < 0 ? " (automatic)" : "");
+               requested == -1 ? " (automatic)" : "");
     return 1;
 }
 

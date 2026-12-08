@@ -119,7 +119,7 @@ typedef struct gt_app {
 static STRPTR h264_labels[] = {(STRPTR)"VQ: Auto", (STRPTR)"VQ: Quality",
                               (STRPTR)"VQ: Balanced", (STRPTR)"VQ: Fast",
                               (STRPTR)"VQ: Turbo", (STRPTR)"VQ: Turbo+",
-                              (STRPTR)"VQ: Smoosh", NULL};
+                              (STRPTR)"VQ: Smoosh", (STRPTR)"VQ: Adaptive", NULL};
 /* Fixed, unlike mode_labels/c2p_labels - no value-array indirection needed:
  * read_options()/update_mode_controls() both hard-code 0=None, 1=2x,
  * 2=Copper 2x to match this exact order. GadTools cycle gadgets don't
@@ -477,7 +477,7 @@ static void read_options(gt_app *app, mr_play_options *options)
                                                : MR_DISPLAY_AGA;
     options->c2p = c2p < app->c2p_count
                  ? app->c2p_modes[c2p] : MR_C2P_STANDARD;
-    options->h264_performance = h264 <= MR_H264_PERF_SMOOSH
+    options->h264_performance = h264 <= MR_H264_PERF_ADAPTIVE
                               ? (mr_h264_performance)h264
                               : MR_H264_PERF_AUTO;
     options->laced = gad_value(app, app->lace, GTCB_Checked) != 0;
@@ -515,9 +515,8 @@ static void read_options(gt_app *app, mr_play_options *options)
     mr_saved_options_save(options);
 }
 
-/* "Skip after" only changes anything under Video: Skip Frames - All Frames
- * never skips for lateness and VQ Smoosh drops late pictures itself. Under
- * Display: No Video nothing is decoded, so Video and VQ grey out too. */
+/* "Skip after" applies to the standard Video: Skip Frames policy. Adaptive
+ * and Smoosh have their own thresholds. Display: No Video disables VQ. */
 static void update_skip_after(gt_app *app)
 {
     ULONG selected = gad_value(app, app->mode, GTCY_Active);
@@ -528,14 +527,14 @@ static void update_skip_after(gt_app *app)
                       mr_display_uses_external_player(app->modes[selected]))
                      ? TRUE : FALSE;
     ULONG not_skipping = gad_value(app, app->video_mode, GTCY_Active) != 1;
-    ULONG smoosh = gad_value(app, app->h264, GTCY_Active) ==
-                   MR_H264_PERF_SMOOSH;
+    ULONG vq = gad_value(app, app->h264, GTCY_Active);
     GT_SetGadgetAttrs(app->video_mode, app->window, NULL,
                      GA_Disabled, no_video, TAG_DONE);
     GT_SetGadgetAttrs(app->h264, app->window, NULL,
                      GA_Disabled, no_video, TAG_DONE);
     GT_SetGadgetAttrs(app->skip_after, app->window, NULL,
-                     GA_Disabled, (no_video || not_skipping || smoosh)
+                     GA_Disabled, (no_video || not_skipping ||
+                                   vq == MR_H264_PERF_SMOOSH || vq == MR_H264_PERF_ADAPTIVE)
                                   ? TRUE : FALSE,
                      TAG_DONE);
 }
@@ -1369,7 +1368,7 @@ static int build_window(gt_app *app)
     initial_c2p = have_saved_options ? c2p_row(app, saved_options.c2p)
                                      : c2p_row(app, MR_C2P_KALMS);
     initial_h264 = have_saved_options &&
-                   saved_options.h264_performance <= MR_H264_PERF_SMOOSH
+                   saved_options.h264_performance <= MR_H264_PERF_ADAPTIVE
                  ? (ULONG)saved_options.h264_performance
                  : (ULONG)MR_H264_PERF_TURBO;
     initial_laced = have_saved_options && saved_options.laced ? TRUE : FALSE;
