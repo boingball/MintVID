@@ -614,11 +614,23 @@ unsigned long mr_http_progress_read(char *out, size_t cap)
 
 static mr_http_service_fn g_http_service;
 static void              *g_http_service_opaque;
+static mr_http_service_fn g_http_cancel_probe;
 
 void mr_http_set_service(mr_http_service_fn fn, void *opaque)
 {
     g_http_service = fn;
     g_http_service_opaque = opaque;
+}
+
+void mr_http_set_cancel_probe(mr_http_service_fn fn)
+{
+    g_http_cancel_probe = fn;
+}
+
+static int http_service_cancelled(void)
+{
+    return (g_http_cancel_probe && g_http_cancel_probe(NULL)) ||
+           (g_http_service && g_http_service(g_http_service_opaque));
 }
 
 /* Fetch override + prefetch hint (see mr_http.h). Lets a platform route every
@@ -941,7 +953,7 @@ static int connect_with_timeout(int sock, const struct sockaddr *addr,
     for (tries = 0; tries < budget; tries++) {
         int cr = connect(sock, addr, addrlen);
         if (cr == 0 || connect_last_errno() == EISCONN) { ok = 1; break; }
-        if (g_http_service && g_http_service(g_http_service_opaque)) {
+        if (http_service_cancelled()) {
             ok = -1;                            /* caller asked to abort        */
             break;
         }
@@ -1217,7 +1229,7 @@ static int net_read_some(http_source *h, void *buf, size_t len)
      * for as long as twenty seconds.  Slice that idle wait when a player
      * service hook is installed: Intuition messages, Paula and queued video
      * then keep moving even when the CDN temporarily sends no bytes. */
-    if (g_http_service) {
+    if (g_http_service || g_http_cancel_probe) {
         int slices;
         for (slices = 0; slices < 200; slices++) {
             fd_set rf;
@@ -1226,7 +1238,7 @@ static int net_read_some(http_source *h, void *buf, size_t len)
 #if MR_HTTP_HAVE_TLS
             if (h->using_tls && h->ssl && SSL_pending(h->ssl) > 0) break;
 #endif
-            if (g_http_service(g_http_service_opaque)) {
+            if (http_service_cancelled()) {
                 h->interrupted = 1;
                 mr_source_set_error("HTTP read interrupted");
                 return 0;
@@ -1929,7 +1941,7 @@ static int copy_response_bytes(http_source *h, unsigned char *dst, size_t len)
          * its whole duration: the single task services here instead of only
          * after the read returns (when the backlog is already late). Cheap when
          * nothing is due; NULL (host builds) skips it entirely. */
-        if (g_http_service && g_http_service(g_http_service_opaque)) {
+        if (http_service_cancelled()) {
             h->interrupted = 1;
             mr_source_set_error("HTTP read interrupted");
             break;

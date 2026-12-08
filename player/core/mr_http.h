@@ -180,6 +180,8 @@ unsigned long mr_http_progress_read(char *out, size_t cap);
  * for the network timeout before it can begin normal teardown. */
 typedef int (*mr_http_service_fn)(void *opaque);
 void mr_http_set_service(mr_http_service_fn fn, void *opaque);
+/* Task-aware cancellation probe, retained while playback services shut down. */
+void mr_http_set_cancel_probe(mr_http_service_fn fn);
 
 /* Cumulative cost of the complete-body fetches (playlists, HLS segments) this
  * process has made, split by phase, in milliseconds of wall time. tls13 counts
