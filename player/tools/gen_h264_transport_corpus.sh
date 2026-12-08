@@ -1,0 +1,37 @@
+#!/bin/sh
+# Encode one synthetic source, then keep the H.264/AAC packets across transports.
+set -eu
+out=${1:?usage: gen_h264_transport_corpus.sh OUTPUT_DIR}
+mkdir -p "$out/hls" "$out/discontinuity"
+cd "$out"
+
+encode() {
+    ffmpeg -nostdin -hide_banner -loglevel error -y "$@"
+}
+
+# The rate and geometry reproduce the load of the reported stream. A
+# reference-B pyramid and uneven GOPs exercise decode/display reordering.
+encode -f lavfi -i 'testsrc2=s=284x160:r=25:d=8' \
+    -f lavfi -i 'sine=frequency=1000:sample_rate=44100:duration=8' \
+    -c:v libx264 -threads:v 1 -profile:v high -pix_fmt yuv420p \
+    -x264-params 'bframes=3:b-adapt=0:b-pyramid=strict:keyint=60:min-keyint=15:scenecut=0:slices=2' \
+    -force_key_frames '0,2,4.4,6' -c:a aac -profile:a aac_low -ac 2 -b:a 64k h264-live.mp4
+encode -i h264-live.mp4 -map 0 -c copy -f mpegts h264-live.ts
+encode -i h264-live.mp4 -map 0 -c copy -f hls -hls_time 1.5 -hls_list_size 0 \
+    -hls_flags independent_segments -hls_segment_filename 'hls/seg%02d.ts' hls/media.m3u8
+cp h264-live.ts discontinuity/first.ts
+encode -i h264-live.mp4 -map 0 -c copy -output_ts_offset 18 \
+    -mpegts_flags +initial_discontinuity -f mpegts discontinuity/second.ts
+cat > discontinuity/media.m3u8 <<'PLAYLIST'
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:8
+#EXTINF:8.0,
+first.ts
+#EXT-X-DISCONTINUITY
+#EXTINF:8.0,
+second.ts
+#EXT-X-ENDLIST
+PLAYLIST
+ffmpeg -version | sed -n '1p' > FFmpeg-version.txt
+sha256sum h264-live.mp4 h264-live.ts hls/* discontinuity/* > SHA256SUMS

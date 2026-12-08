@@ -148,7 +148,7 @@ static void h264_diag_checkpoint(h264_state *s, const char *phase,
                                  IV_API_CALL_STATUS_T ret)
 {
     BPTR fh;
-    char buf[320];
+    char buf[384];
     int n;
     ULONG fast;
     unsigned long elapsed_us;
@@ -168,7 +168,7 @@ static void h264_diag_checkpoint(h264_state *s, const char *phase,
         n = snprintf(buf, sizeof buf,
                      "au=%lu %s off=%lu rem=%lu ts=%lu res=%dx%d "
                      "fast=%lu elapsed=%lu us consumed=%lu output=%lu out-ts=%lu "
-                     "decoded=%lu error=%08lx ret=%d\n",
+                     "decoded=%lu error=%08lx ret=%d slot=%lu pool=%lu held=%d\n",
                      (unsigned long)s->diag_au_idx, phase,
                      (unsigned long)off, (unsigned long)remaining,
                      (unsigned long)au_ts, s->diag_width, s->diag_height,
@@ -178,15 +178,19 @@ static void h264_diag_checkpoint(h264_state *s, const char *phase,
                      (unsigned long)out->s_ivd_video_decode_op_t.u4_ts,
                      (unsigned long)out->s_ivd_video_decode_op_t.u4_frame_decoded_flag,
                      (unsigned long)out->s_ivd_video_decode_op_t.u4_error_code,
-                     (int)ret);
+                     (int)ret,
+                     (unsigned long)out->s_ivd_video_decode_op_t.u4_disp_buf_id,
+                     (unsigned long)s->disp_count, s->held_disp_valid);
     } else {
         n = snprintf(buf, sizeof buf,
                      "au=%lu %s off=%lu rem=%lu ts=%lu res=%dx%d "
-                     "fast=%lu elapsed=%lu us\n",
+                     "fast=%lu elapsed=%lu us input-pts=%lu ms pool=%lu held=%d\n",
                      (unsigned long)s->diag_au_idx, phase,
                      (unsigned long)off, (unsigned long)remaining,
                      (unsigned long)au_ts, s->diag_width, s->diag_height,
-                     (unsigned long)fast, elapsed_us);
+                     (unsigned long)fast, elapsed_us,
+                     (unsigned long)(s->pending_input_pts_us / 1000),
+                     (unsigned long)s->disp_count, s->held_disp_valid);
     }
     if (n > 0) {
         LONG bytes = n < (int)sizeof buf ? (LONG)n : (LONG)(sizeof buf - 1);

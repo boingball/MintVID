@@ -214,6 +214,10 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
+        if candidate.name == self.server.stall_file:
+            self.wfile.flush()
+            time.sleep(self.server.stall_seconds)
+
         # A /drop/ response advertises the full length but only ever writes up
         # to drop_cap bytes before the Connection: close closes the socket,
         # forcing the client to resume with a fresh Range from where it stopped.
@@ -281,6 +285,8 @@ def main():
     parser.add_argument("--drop-cap", type=int, default=16384,
                         help="max body bytes a /drop/ response sends before "
                              "closing, forcing a byte-range resume")
+    parser.add_argument("--stall-file", help="pause after headers for this file basename")
+    parser.add_argument("--stall-seconds", type=float, default=15.0)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -294,6 +300,8 @@ def main():
                          if args.header_log else None)
     server.header_lock = threading.Lock()
     server.drop_cap = args.drop_cap
+    server.stall_file = args.stall_file
+    server.stall_seconds = args.stall_seconds
     # Live HLS playlist state: total segments to publish, sliding-window size,
     # and the poll counter that advances the window on each GET.
     server.live_total = 6

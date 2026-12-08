@@ -793,7 +793,11 @@ static void trace_phase(scheduler_trace *trace, const char *phase)
      * reason to pay for a monotonic_us() (ReadEClock + 64-bit divide) on
      * every one of this function's many per-frame call sites when --time
      * was not requested. */
-    if (!trace || !trace->enabled) return;
+    if (!trace) return;
+    if (!trace->enabled) {
+        if (trace->live_diag) trace->phase = phase;
+        return;
+    }
     now = monotonic_us();
     if (trace->phase) {
         trace->previous_phase = trace->phase;
@@ -921,11 +925,11 @@ static void live_diag_report(scheduler_trace *trace, const char *tag)
     video_presenter *vp;
     if (!trace || !trace->live_diag) return;
     vp = trace->presenter;
-    printf("live-diag: %s qcount=%d audio-buffered=%lu ms decoded=%u "
+    printf("live-diag: %s phase=%s qcount=%d audio-buffered=%lu ms decoded=%u "
            "queued=%u presented=%u dropped=%u "
            "skip-queue-full=%u skip-pts-late=%u skip-micro-rescue=%u "
            "playback-started=%d\n",
-           tag,
+           tag, trace->phase ? trace->phase : "startup",
            vp && vp->qcount ? *vp->qcount : -1,
            trace->audio ? audio_buffered_ms(trace->audio) : 0UL,
            vp && vp->stats ? vp->stats->decoded : 0U,
@@ -1942,10 +1946,14 @@ static int service_player_during_io(void *opaque)
 {
     scheduler_trace *trace = (scheduler_trace *)opaque;
     amiga_display *disp;
+    int previous_event;
     if (FindTask(NULL) != g_main_task) return 0;
+    previous_event = deferred_player_event;
     disp = trace && trace->presenter ? trace->presenter->disp : NULL;
     if (disp && (!trace->presenter || !trace->presenter->presenting))
         player_defer_event(disp);
+    if (previous_event != MR_EV_QUIT && deferred_player_event == MR_EV_QUIT)
+        live_diag_report(trace, "stop: control received");
     if (trace) {
         if (trace->audio) service_audio_for_display(trace);
         else if (trace->presenter) present_service_frame(trace->presenter);
@@ -2559,7 +2567,7 @@ int main(int argc, char **argv)
      * --time's own per-frame monotonic_us()/clock() overhead. See
      * live_diag_report() and its call sites below, and the g_verbose wiring
      * into core/mr_hls.c's own segment-open prints just below. */
-    int live_diag = 0, audio_diag = 0;
+    int live_diag = 0, audio_diag = 0, h264_trace = 0;
     /* HTTPS version cap: the saved menu preference (amiga/mr_tls_pref.h,
      * TLS 1.2 unless the user picked 1.3), overridable with --tls=. */
     int tls_max = MR_TLS_PREF_HTTP_MAX();
@@ -2724,7 +2732,8 @@ int main(int argc, char **argv)
                "[--srt=FILE] "
                "[--audio-track=N] [--chapter=N] [--resume] "
                "[--audio-out=paula|ahi] [--ahi-unit=0..3] "
-               "[--info|--time|--benchmark] [--live-diag] [--audio-diag] [--throughput|--no-throughput] "
+               "[--info|--time|--benchmark] [--live-diag] [--audio-diag] "
+               "[--h264-trace] [--throughput|--no-throughput] "
                "[--tls=1.2|1.3]\n");
         return mrplay_exit(5);
     }
@@ -2798,6 +2807,7 @@ int main(int argc, char **argv)
                 net_queue = (int)strtoul(argv[i] + 12, NULL, 10);
             else if (!strcmp(argv[i], "--live-resync")) live_resync = 1;
             else if (!strcmp(argv[i], "--live-diag")) live_diag = 1;
+            else if (!strcmp(argv[i], "--h264-trace")) h264_trace = 1;
             else if (!strcmp(argv[i], "--audio-diag")) audio_diag = 1;
             else if (!strncmp(argv[i], "--tls=", 6)) {
                 const char *ver = argv[i] + 6;
@@ -3755,6 +3765,8 @@ int main(int argc, char **argv)
     mr_demux_set_service(dx, service_player_during_io, &trace);
     mr_h264_set_service(&dec, service_player_during_packet, &trace);
     mr_h264_set_quit(&dec, player_h264_quit, NULL);
+    if (h264_trace)
+        mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
     mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
     /* Off by default: mr_ts_next_packet() (several clock() reads per
      * 188/192-byte TS packet) and mr_source_read_at()/the HLS playlist and
@@ -4419,6 +4431,8 @@ int main(int argc, char **argv)
                      * decoder setting reapplied here. */
                     mr_h264_set_service(&dec, service_player_during_packet, &trace);
                     mr_h264_set_quit(&dec, player_h264_quit, NULL);
+                    if (h264_trace)
+                        mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
                     mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
                     if (use_yuv_indexed_queue || use_yuv422_queue ||
                         use_yuv_rgb_queue)
@@ -4741,6 +4755,8 @@ int main(int argc, char **argv)
              * every other per-decoder setting reapplied here. */
             mr_h264_set_service(&dec, service_player_during_packet, &trace);
             mr_h264_set_quit(&dec, player_h264_quit, NULL);
+            if (h264_trace)
+                mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
             mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
             if (use_yuv_indexed_queue || use_yuv422_queue ||
                 use_yuv_rgb_queue)
@@ -4857,6 +4873,8 @@ int main(int argc, char **argv)
              * every other per-decoder setting reapplied here. */
             mr_h264_set_service(&dec, service_player_during_packet, &trace);
             mr_h264_set_quit(&dec, player_h264_quit, NULL);
+            if (h264_trace)
+                mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
             mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
             if (use_yuv_indexed_queue || use_yuv422_queue ||
                 use_yuv_rgb_queue)

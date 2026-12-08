@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_FRAMES 128
+#define MAX_FRAMES 256
 
 typedef struct {
     uint64_t pts;
@@ -337,10 +337,13 @@ int main(int argc, char **argv)
     check_disposable("tests/assets/test_h264_gop.mp4", 0, 0);
     check_disposable("tests/assets/test_h264_high.mp4", 1, 0);
     check_disposable("tests/assets/test_h264_aac.ts", 0, 0);
-    if (argc == 2) {
+    if (argc >= 2) {
         check_disposable(argv[1], 1, 0);
-        check_disposable(argv[1], 1, 3000000);
+        /* The one-file Matroska fixture has real per-packet PTS after a
+         * seek. The MP4/TS transport pair uses packet IDs instead. */
+        if (argc == 2) check_disposable(argv[1], 1, 3000000);
     }
+    if (argc >= 3) check_disposable(argv[2], 0, 0);
 
     check_turbo_plus_low_delay("tests/assets/test_h264_high.mp4", 2);
     check_turbo_plus_low_delay("tests/assets/test_h264_aac.ts", 2);
