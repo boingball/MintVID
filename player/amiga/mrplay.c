@@ -807,6 +807,29 @@ static void trace_phase(scheduler_trace *trace, const char *phase)
     trace->phase_started_us = now;
 }
 
+static void show_queued_picture(video_presenter *vp, const queued_video *front)
+{
+    if (vp->use_indexed)
+        display_show_indexed(vp->disp, front->rgb, front->width, front->height,
+                             front->stride, front->dirty_y0, front->dirty_y1);
+    else if (vp->codec_fmt >= 0)
+        display_show_native(vp->disp, front->fmt, front->rgb, front->width,
+                            front->height, front->stride, front->dirty_y0,
+                            front->dirty_y1);
+    else if (vp->use_bgr)
+        display_show_bgr24(vp->disp, front->rgb, front->width, front->height,
+                           front->stride, front->dirty_y0, front->dirty_y1);
+    else if (vp->use_rgb565)
+        display_show_rgb565(vp->disp, front->rgb, front->width, front->height,
+                            front->stride, front->dirty_y0, front->dirty_y1);
+    else if (vp->use_yuv422)
+        display_show_yuv422(vp->disp, front->rgb, front->width, front->height,
+                            front->stride, front->dirty_y0, front->dirty_y1);
+    else
+        display_show_rgb(vp->disp, front->rgb, front->width, front->height,
+                         front->stride, front->dirty_y0, front->dirty_y1);
+}
+
 /*
  * Present the queue's front frame if it is due, from inside a service pump.
  *
@@ -870,25 +893,7 @@ static void present_service_frame(video_presenter *vp)
         h264_pipeline_stage = 4;
     }
     if (vp->want_time) display_started = monotonic_us();
-    if (vp->use_indexed)
-        display_show_indexed(vp->disp, front->rgb, front->width, front->height,
-                             front->stride, front->dirty_y0, front->dirty_y1);
-    else if (vp->codec_fmt >= 0)
-        display_show_native(vp->disp, front->fmt, front->rgb, front->width,
-                            front->height, front->stride, front->dirty_y0,
-                            front->dirty_y1);
-    else if (vp->use_bgr)
-        display_show_bgr24(vp->disp, front->rgb, front->width, front->height,
-                           front->stride, front->dirty_y0, front->dirty_y1);
-    else if (vp->use_rgb565)
-        display_show_rgb565(vp->disp, front->rgb, front->width, front->height,
-                            front->stride, front->dirty_y0, front->dirty_y1);
-    else if (vp->use_yuv422)
-        display_show_yuv422(vp->disp, front->rgb, front->width, front->height,
-                            front->stride, front->dirty_y0, front->dirty_y1);
-    else
-        display_show_rgb(vp->disp, front->rgb, front->width, front->height,
-                         front->stride, front->dirty_y0, front->dirty_y1);
+    show_queued_picture(vp, front);
     player_first_frame_presented(vp->disp, (int64_t)front->pts_us);
     if (h264_pipeline_diag_enabled && h264_pipeline_stage < 5) {
         h264_pipeline_checkpoint_player("post-display-service",
@@ -2657,6 +2662,7 @@ int main(int argc, char **argv)
      * de-escalate call below only fires on the edge, not every packet. */
     int h264_dynamic_skip_active = 0;
     unsigned long adaptive_skipped = 0;
+    int opening_picture_shown = 0;
     unsigned rescue_cooldown = 0;
     unsigned rescue_episode_packets = 0, rescue_episode_audio = 0;
     unsigned rescue_episode_video = 0, rescue_episode_queued = 0;
@@ -5670,6 +5676,18 @@ int main(int argc, char **argv)
                             }
                             qcount++;
                             stats.queued++;
+                            /* Filling the audio buffer can take many more
+                             * pictures, which is a long black screen when
+                             * each needs seconds to decode. Show the first
+                             * one now. It stays queued for its own time. */
+                            if (!playback_started && !opening_picture_shown) {
+                                opening_picture_shown = 1;
+                                presenter.presenting = 1;
+                                show_queued_picture(&presenter, tail);
+                                presenter.presenting = 0;
+                                player_status(MR_PLAYER_STATE_OPENING, codec->name,
+                                              "First picture ready; buffering sound...");
+                            }
                             if (h264_pipeline_diag_enabled && h264_pipeline_stage < 2) {
                                 h264_pipeline_checkpoint_player("queue-copy",
                                                                 qcount, playback_started);

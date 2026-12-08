@@ -56,10 +56,14 @@ Darren's URL (`X4fmWAIv7FE`) stalled, then played on another click. About half o
 
 Darren ran `1.5.0_261208-1852-test` on the A1200/68060 at 50 MHz. Live Twitch played with perfect audio, at about one picture every two seconds in one mode. Open: an occasional solid green picture, also at the start, and block damage in Fast and Adaptive, on AGA and HAM8.
 
-Not reproduced yet. The 68k assembly matched the C decoder exactly on Twitch captures in Fast, Turbo and Turbo+ (Quality differs slightly, by at most 31 per RGB sample). A recorded Turbo+ run on the 68060 emulator across an ad switch was clean. Three nearby faults were found and fixed:
+Block damage reproduced later that night with a capture of the channel Darren used. Joining segments whose counters hit the duplicate-packet fault below gave displaced chunks and a green block with the 1852 code, and clean pictures with the fix, in all nine jumps tried. 49 of 946 possible jumps in that capture hit it. A full green picture was not reproduced. Physical confirmation with `1.5.0_261208-2029-test` is pending.
+
+The 68k assembly matched the C decoder exactly on Twitch captures in Fast, Turbo and Turbo+ (Quality differs slightly, by at most 31 per RGB sample). A recorded Turbo+ run on the 68060 emulator across an ad switch was clean. Three nearby faults were found and fixed:
 
 - A packet whose counter equals the last one was always dropped as a duplicate. After a jump between segments that could be the start of a keyframe, and wrong pictures followed. The payload must now match too. This came from `5bfaf19`.
 - An ad and the stream after it can have the same size but a different SPS. Every later picture failed. Any SPS change now reopens libavc.
 - libavc can reject filler data after decoding a picture, and the good picture was discarded.
 
 `run_m68k_check.sh` lacked `mr_twitch.c`, so its decoder could not link. The list is fixed, but the full script has not been rerun. If the damage remains, capture a `--live-diag` log and note whether an ad had just ended.
+
+YouTube in Adaptive stayed black at "Display open; buffering first frame...". Playback waits for about 400 ms of sound, which took 8 or 9 full-quality 640x360 pictures. The first picture is now shown as soon as it is decoded. On the 68060 emulator with a local 640x360 file the black time fell from 11.7 s to 4.5 s. Decoding speed is unchanged, so Turbo or Turbo+ remains the sensible choice for 360p at 50 MHz.
