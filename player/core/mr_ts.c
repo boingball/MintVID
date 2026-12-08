@@ -792,6 +792,41 @@ static void clear_pes(mr_ts_pes *p)
     p->expected = 0;
     p->active = 0;
     p->has_pts = 0;
+    p->spilled = 0;
+    p->carry = p->carry_len = 0;
+}
+
+static int starts_with_nal(const uint8_t *p, size_t len)
+{
+    size_t zeros = 0;
+    while (zeros < len && !p[zeros]) ++zeros;
+    return zeros >= 2 && zeros < len && p[zeros] == 1;
+}
+
+/* Twitch's ad segments do not align PES packets with pictures: a keyframe's
+ * last bytes come first in the PES of the picture after it. Emitting at the
+ * PES boundary truncated every such keyframe and put its tail in front of
+ * the next picture, until libavc ran out of picture buffers. A PES that does
+ * not begin with a start code is therefore appended to the picture before it,
+ * and this finds where the next picture really begins. Returns its offset, or
+ * 0 if more data is needed. Start codes may straddle the PES boundary. */
+static size_t pes_split(mr_ts_pes *p)
+{
+    const uint8_t *d = p->data;
+    size_t i;
+    for (i = p->scan; i + 5 <= p->len; ++i) {
+        unsigned type;
+        if (d[i] || d[i + 1] || d[i + 2] != 1) continue;
+        type = d[i + 3] & 0x1f;
+        /* Another slice of the same picture has first_mb_in_slice > 0. */
+        if ((type >= 6 && type <= 9) ||
+            ((type == 1 || type == 5) && (d[i + 4] & 0x80))) {
+            while (i && !d[i - 1]) --i;
+            return i;
+        }
+    }
+    p->scan = i;
+    return 0;
 }
 
 static mr_status emit_pes(mr_ts *t, mr_ts_pes *p, int video, mr_packet *pkt)
@@ -838,6 +873,15 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
 {
     uint8_t packet[192];
     unsigned service_countdown = TS_SERVICE_PACKETS;
+    if (t->video_pes.carry) {
+        mr_ts_pes *v = &t->video_pes;
+        memmove(v->data, v->data + v->carry, v->carry_len);
+        v->len = v->carry_len;
+        v->carry = v->carry_len = 0;
+        v->pts = v->next_pts;
+        v->has_pts = v->next_has_pts;
+        v->active = 1;
+    }
     while (t->cursor + (size_t)t->packet_size <= t->len) {
         const uint8_t *p, *es, *header;
         size_t n, es_len;
@@ -909,8 +953,18 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
          * cursor and leave its continuity counter unconsumed. A bounded
          * PES cannot end early without dropping bytes. */
         if (pusi && a->active && a->len) {
-            if (!a->expected) return emit_pes(t, a, video, pkt);
-            clear_pes(a);
+            size_t lead_len = n;
+            es = video && t->video_type == 0x1b
+                ? pes_payload(p, &lead_len, &pts, &has_pts, &expected) : NULL;
+            if (es && !starts_with_nal(es, lead_len)) {
+                a->spilled = 1;
+                a->scan = a->len > 4 ? a->len - 4 : 0;
+                a->next_pts = pts;
+                a->next_has_pts = has_pts;
+            } else {
+                if (!a->expected) return emit_pes(t, a, video, pkt);
+                clear_pes(a);
+            }
         }
 
         a->last_cc = cc;
@@ -926,6 +980,7 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
                 a->len = 0;
                 continue;
             }
+            if (a->spilled) goto append;
             a->active = 1;
             /* PES_packet_length is a 16-bit field (max 65535) - the MPEG-2
              * Systems spec's own documented convention for video is to set
@@ -953,6 +1008,7 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
         } else if (!a->active) {
             continue;
         }
+append:
         if (a->expected) {
             size_t remain = a->expected > a->len ? a->expected - a->len : 0;
             if (es_len > remain) es_len = remain;
@@ -970,6 +1026,19 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
         }
         if (a->expected && a->len >= a->expected)
             return emit_pes(t, a, video, pkt);
+        if (a->spilled) {
+            size_t split = pes_split(a);
+            if (split) {
+                size_t rest = a->len - split;
+                mr_status st;
+                a->len = split;
+                st = emit_pes(t, a, video, pkt);
+                /* Moved to the front on the next call: pkt borrows data. */
+                a->carry = split;
+                a->carry_len = rest;
+                return st;
+            }
+        }
     }
 
     if (!t->video_pes.drained && t->video_pes.len) {
@@ -987,10 +1056,8 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
 void mr_ts_rewind(mr_ts *t)
 {
     t->cursor = 0;
-    t->video_pes.len = t->audio_pes.len = 0;
-    t->video_pes.expected = t->audio_pes.expected = 0;
-    t->video_pes.active = t->audio_pes.active = 0;
-    t->video_pes.has_pts = t->audio_pes.has_pts = 0;
+    clear_pes(&t->video_pes);
+    clear_pes(&t->audio_pes);
     t->video_pes.drained = t->audio_pes.drained = 0;
     t->video_pes.have_cc = t->audio_pes.have_cc = 0;
 }

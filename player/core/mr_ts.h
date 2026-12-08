@@ -22,6 +22,12 @@ typedef struct {
     int      drained;
     int      have_cc;
     unsigned last_cc;
+    /* An H.264 picture may end inside the next PES (see pes_split()). */
+    int      spilled;             /* holds bytes from the PES after its own  */
+    size_t   scan;                /* where to look for the next picture      */
+    size_t   carry, carry_len;    /* next picture's bytes after an emit      */
+    uint64_t next_pts;
+    int      next_has_pts;
 } mr_ts_pes;
 
 typedef struct {

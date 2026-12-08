@@ -130,11 +130,11 @@ CORE_060="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
       core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_avc.c core/mr_h264.c \
       core/mr_msvideo1.c core/mr_rle.c core/mr_rawvideo.c core/mr_yuv.c \
       core/mr_yuv_m68k.S core/mr_dv.c $LIBDV_SRC"
-make -s build/libavc/ih264d_api.c
+make -s build/libavc/ih264d_api.c build/libavc/ih264d_parse_headers.c
 LIBAVC_SRC="$(printf '%s\n' vendor/libavc/common/*.c \
     | grep -v -e ithread.c -e ih264_resi_trans_quant.c -e ih264_trans_data.c) \
-    $(printf '%s\n' vendor/libavc/decoder/*.c | grep -v '/ih264d_api.c$') \
-    build/libavc/ih264d_api.c \
+    $(printf '%s\n' vendor/libavc/decoder/*.c | grep -v -e '/ih264d_api.c$' -e '/ih264d_parse_headers.c$') \
+    build/libavc/ih264d_api.c build/libavc/ih264d_parse_headers.c \
     vendor/libavc_port/ih264d_function_selector_port.c \
     vendor/libavc_port/ih264_mc_degrade.c \
     vendor/libavc_port/ih264_pad_wpred_port.c \

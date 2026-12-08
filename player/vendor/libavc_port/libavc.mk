@@ -7,15 +7,17 @@ LIBAVC_COMMON = $(filter-out $(LIBAVC_ROOT)/common/ithread.c \
                   $(LIBAVC_ROOT)/common/ih264_resi_trans_quant.c \
                   $(LIBAVC_ROOT)/common/ih264_trans_data.c, \
                   $(wildcard $(LIBAVC_ROOT)/common/*.c))
-LIBAVC_API = build/libavc/ih264d_api.c
-LIBAVC_DECODER = $(filter-out $(LIBAVC_ROOT)/decoder/ih264d_api.c, \
-                     $(wildcard $(LIBAVC_ROOT)/decoder/*.c)) $(LIBAVC_API)
+LIBAVC_PATCHED = build/libavc/ih264d_api.c build/libavc/ih264d_parse_headers.c
+LIBAVC_DECODER = $(filter-out $(LIBAVC_PATCHED:build/libavc/%=$(LIBAVC_ROOT)/decoder/%), \
+                     $(wildcard $(LIBAVC_ROOT)/decoder/*.c)) $(LIBAVC_PATCHED)
 
-# Keep the pinned submodule pristine and build the bounded reference-list
-# allocation in every target. Fail if an upstream update changes the context.
-$(LIBAVC_API): $(LIBAVC_ROOT)/decoder/ih264d_api.c $(LIBAVC_PORT)/ih264d_api-dpb.patch
+# Keep the pinned submodule pristine and build the patched sources in every
+# target. Fail if an upstream update changes the context.
+build/libavc/ih264d_api.c: $(LIBAVC_PORT)/ih264d_api-dpb.patch
+build/libavc/ih264d_parse_headers.c: $(LIBAVC_PORT)/ih264d_parse_headers-sei.patch
+$(LIBAVC_PATCHED): build/libavc/%.c: $(LIBAVC_ROOT)/decoder/%.c
 	@mkdir -p $(@D)
-	patch --batch --fuzz=0 --output "$@.tmp" "$<" "$(LIBAVC_PORT)/ih264d_api-dpb.patch"
+	patch --batch --fuzz=0 --output "$@.tmp" "$<" "$(filter %.patch,$^)"
 	mv "$@.tmp" "$@"
 # The assembly body is guarded by MR_M68K_ASM, so host builds preprocess it
 # to an empty translation unit while m68k builds get the real implementation.

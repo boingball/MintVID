@@ -44,8 +44,19 @@ check() {
 }
 check "$corpus/h264-live.mp4" 200
 check "$corpus/h264-live.ts" 200
+check "$corpus/h264-twitch-layout.ts" 200
 check "$base/media/h264-live.ts" 200
 check "$base/media/hls/media.m3u8" 200
 check "$base/live/playlist.m3u8" 200
 check "$base/jitter/drop/media/hls/media.m3u8" 200
 check "$base/media/discontinuity/media.m3u8" 400
+# Pictures held for reordering may be lost at a size change, but every part
+# must decode without errors.
+timeout 40 "$decoder" "$corpus/h264-size-change.ts" > "$tmp/decoder.log" 2>&1
+if grep -i 'decode error' "$tmp/decoder.log"; then exit 1; fi
+frames=$(sed -n 's/^decoded \([0-9]*\) frames$/\1/p' "$tmp/decoder.log")
+if [ "$frames" -lt 140 ]; then
+    echo "size change: decoded only $frames of 150 frames"
+    exit 1
+fi
+echo "size change: decoded $frames of 150 frames"

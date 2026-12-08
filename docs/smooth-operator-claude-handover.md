@@ -32,3 +32,18 @@
 ## Checkpoint limits
 
 The new empty-queue guard passed one Factory local TS test and a native 68060 build. The HTTP progress change passed the repeated host `check-http` fixture but was not in that native binary. Neither change has physical acceptance or a new Testing package. The interrupted HLS test produced no verdict. No public release or tag was made.
+
+## Root causes found with captured Twitch data (Claude, 8 December 2026, evening)
+
+Darren clarified that the coloured blocks appeared with Smoosh, which smears by design, and not with Adaptive. Decoder corruption is therefore no longer part of this P1. The freeze was reproduced with real 160p Twitch segments. `37bdd54` fails on the same bytes, so it is not a Smooth Operator regression.
+
+1. **PES and picture boundaries differ.** In the "Commercial break in progress" stream, the last bytes of a keyframe arrive at the front of the next PES. `mr_ts.c` truncated the keyframe and prefixed the next picture with its tail. libavc then ran out of picture buffers and refused every later picture (`0x2028`, zero bytes consumed). `pes_split()` now rejoins them.
+2. **Picture size change.** The ad is 256x144 and the stream 284x160. Every picture after the switch failed. `mr_h264.c` now reopens libavc from the in-band SPS/PPS and scales to the size the display opened with. Playback that starts in an ad therefore stays at 256x144.
+3. **SEI errors.** libavc misreads some Twitch SEI and failed the whole keyframe (`0x26a`), so Turbo+ showed nothing. `ih264d_parse_headers-sei.patch` ignores SEI parse failures.
+4. **No recovery.** When libavc is out of buffers it is now reopened and resumes at the next keyframe.
+
+Host: 900 of 900 ad pictures (123 before) and 240 of 240 stream pictures match FFmpeg. `h264-twitch-layout.ts` and `h264-size-change.ts` reproduce the faults synthetically.
+
+Emulated 68060, HAM6/Kalms, HLS over Roadshow. Ad only (900 pictures): `37bdd54` Quality and the 1411 build Adaptive each showed 4; the fix showed 621 and was still playing at the 240 s limit. Ad then stream (420 pictures): 1411 Adaptive showed 5; the fix showed 328 and was still playing at 150 s.
+
+Still open: physical acceptance. These Twitch samples have few or no disposable pictures that Adaptive can use, because it keeps every Annex-B picture. With the empty-queue guard, Skip Frames shed nothing in these runs and audio starved at about 3 fps. Judge speed on the real 68060. The YouTube wait and MPEG-1/2 P1 were not investigated.
