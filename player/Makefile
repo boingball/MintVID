@@ -4,6 +4,7 @@
 
 CC      ?= cc
 CFLAGS  ?= -O2 -Wall -Wextra -std=c99 -g
+.DEFAULT_GOAL := all
 include vendor/libavc_port/libavc.mk
 LIBMPEG2_ROOT = vendor/libmpeg2
 LIBMPEG2_FLAGS = -I$(LIBMPEG2_ROOT) -I$(LIBMPEG2_ROOT)/include \

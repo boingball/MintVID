@@ -76,6 +76,8 @@ player/mr_planar_modes_check
 
 player/build/.mintamp-config
 player/build/.mintamp-config.tmp
+player/build/libavc/
+player/bench_mp2
 player/mrberry
 player/berryvp.library
 player/build/mrberry/

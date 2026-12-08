@@ -1,0 +1,9 @@
+--- ih264d_api.c
++++ ih264d_api.c
+@@ -1797,4 +1797,5 @@
+-    size = 8 * MAX_REF_BUFS * sizeof(struct pic_buffer_t);
++    /* Two lists with 2 * MAX_REF_BUFS slots each (see ih264d_init_decoder). */
++    size = 4 * MAX_REF_BUFS * sizeof(struct pic_buffer_t);
+     pv_buf = pf_aligned_alloc(pv_mem_ctxt, 128, size);
+     RETURN_IF((NULL == pv_buf), IV_FAIL);
+     memset(pv_buf, 0, size);

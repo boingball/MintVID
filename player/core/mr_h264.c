@@ -50,6 +50,7 @@ typedef struct {
     iv_obj_t *handle;
     uint8_t  *packet;
     uint32_t  packet_cap;
+    size_t    allocation_failed;
     uint8_t  *out[3];
     uint32_t  out_size[3];
     uint32_t  out_count;
@@ -262,6 +263,7 @@ static void *h264_aligned_alloc(void *context, WORD32 alignment, WORD32 size)
     if (total < (size_t)size) return NULL;
     raw = malloc(total);
     if (!raw) {
+        s->allocation_failed = total;
 #if defined(AMIGA_M68K) && !defined(MR_HOST_BUILD)
         h264_diag_allocfail(s, alignment, size);
 #else
@@ -822,6 +824,8 @@ static void h264_close(mr_decoder *dec);
 static mr_status h264_open(mr_decoder *dec)
 {
     h264_state *s;
+    const char *stage = "create";
+    unsigned long libavc_error = 0;
     ih264d_create_ip_t create_in;
     ih264d_create_op_t create_out;
     ih264d_video_decode_op_t decode_out;
@@ -864,8 +868,10 @@ static mr_status h264_open(mr_decoder *dec)
     create_in.s_ivd_create_ip_t.pf_aligned_free = h264_aligned_free;
     create_in.s_ivd_create_ip_t.pv_mem_ctxt = s;
     create_out.s_ivd_create_op_t.u4_size = sizeof create_out;
-    if (ih264d_api_function(NULL, &create_in, &create_out) != IV_SUCCESS)
+    if (ih264d_api_function(NULL, &create_in, &create_out) != IV_SUCCESS) {
+        libavc_error = create_out.s_ivd_create_op_t.u4_error_code;
         goto bad_format;
+    }
     s->handle = (iv_obj_t *)create_out.s_ivd_create_op_t.pv_handle;
     s->handle->pv_fxns = (void *)&ih264d_api_function;
     s->handle->u4_size = sizeof *s->handle;
@@ -878,14 +884,19 @@ static mr_status h264_open(mr_decoder *dec)
         (IVD_CONTROL_API_COMMAND_TYPE_T)IH264D_CMD_CTL_SET_NUM_CORES;
     cores_in.u4_num_cores = 1;
     cores_out.u4_size = sizeof cores_out;
+    stage = "configure one core";
     if (ih264d_api_function(s->handle, &cores_in, &cores_out) != IV_SUCCESS)
         goto bad_format;
 
+    stage = "read AVC configuration";
     if (set_decode_mode(s, IVD_DECODE_HEADER, IVD_SKIP_NONE) != IV_SUCCESS)
         goto bad_format;
-    if (avcc_config_to_annexb(s, dec->config, dec->config_len,
-                              &cfg_len) != MR_OK)
-        goto bad_format;
+    {
+        mr_status st = avcc_config_to_annexb(s, dec->config, dec->config_len,
+                                             &cfg_len);
+        if (st == MR_ENOMEM) goto no_memory;
+        if (st != MR_OK) goto bad_format;
+    }
 
     /* Header mode can consume one NAL at a time.  Continue until every SPS
      * and PPS from avcC has been offered, requiring forward progress. */
@@ -897,6 +908,7 @@ static mr_status h264_open(mr_decoder *dec)
             decode_out.s_ivd_video_decode_op_t.u4_num_bytes_consumed;
         if (!used || used > cfg_len - off) {
             if (ret == IV_SUCCESS) break;
+            libavc_error = decode_out.s_ivd_video_decode_op_t.u4_error_code;
             goto bad_format;
         }
         off += used;
@@ -908,21 +920,29 @@ static mr_status h264_open(mr_decoder *dec)
     info_in.e_cmd = IVD_CMD_VIDEO_CTL;
     info_in.e_sub_cmd = IVD_CMD_CTL_GETBUFINFO;
     info_out.u4_size = sizeof info_out;
-    if (ih264d_api_function(s->handle, &info_in, &info_out) != IV_SUCCESS)
+    stage = "size output buffers";
+    if (ih264d_api_function(s->handle, &info_in, &info_out) != IV_SUCCESS) {
+        libavc_error = info_out.u4_error_code;
         goto bad_format;
+    }
     if (info_out.u4_min_num_out_bufs < 3) goto bad_format;
     s->out_count = 3;
     for (i = 0; i < 3; i++) {
         s->out_size[i] = info_out.u4_min_out_buf_size[i];
         if (!s->out_size[i]) goto bad_format;
         s->out[i] = (uint8_t *)malloc(s->out_size[i]);
-        if (!s->out[i]) goto no_memory;
+        if (!s->out[i]) {
+            s->allocation_failed = s->out_size[i];
+            goto no_memory;
+        }
     }
     {
+        stage = "allocate reference and display buffers";
         mr_status display_status = setup_display_buffers(s, &info_out);
         if (display_status == MR_ENOMEM) goto no_memory;
         if (display_status != MR_OK) goto bad_format;
     }
+    stage = "configure picture decoding";
     if (set_decode_mode(s, IVD_DECODE_FRAME, IVD_SKIP_NONE) != IV_SUCCESS)
         goto bad_format;
 
@@ -936,9 +956,14 @@ static mr_status h264_open(mr_decoder *dec)
     return MR_OK;
 
 no_memory:
+    printf("H.264 startup out of memory during %s (allocation=%lu bytes)\n",
+           stage, (unsigned long)s->allocation_failed);
     h264_close(dec);
     return MR_ENOMEM;
 bad_format:
+    if (s->allocation_failed) goto no_memory;
+    printf("H.264 startup failed during %s (libavc error=0x%lx)\n",
+           stage, libavc_error);
     h264_close(dec);
     return MR_EFORMAT;
 }
