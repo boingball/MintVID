@@ -8,6 +8,11 @@ media under `media`, and the per-run baseline and candidate JSON. The source
 work is on `codex/smooth-operator-phase2`. The NAS Testing publisher uses a
 separate local checkout.
 
+The first phase-2 package is `MintVID/Testing/1.5.0_261207-2359-test`
+at `5224bb3c`. The publisher passed 020 with Fast RAM, the 030 Workbench
+launcher, 040 Picasso96, and 060 HAM6. Later commits add a stricter H.264
+classifier and expose Adaptive in both native launchers.
+
 ## Playback fixes and controls
 
 - At local EOF, Paula and AHI finish draining their queued samples. When
@@ -26,13 +31,18 @@ separate local checkout.
   than freezing immediately. The corresponding no-audio run reached EOF.
   The separate Cinepak test reproduces the EOF clock stall without MP2,
   which isolates a scheduling failure from the cost of MPEG or MP2 decode.
+  The 12-second MP2 fixture finished in 68.793 s on the 030 profile and
+  65.669 s on the 060 profile, including 298 decoded pictures and another
+  two at EOF on each. They logged 199 and 222 Paula starvations respectively.
+  These runs were under host load. At that throughput, a 650-second test
+  budget gives a five-minute file insufficient time to complete.
 - `--h264-speed=adaptive` is opt-in for the software H.264 path. During
   playback it can skip a length-prefixed sample when audio is short or the
   picture misses its presentation deadline. It keeps the Quality decoder.
   It requires progressive POC type 0 with one configured SPS and PPS and
   excludes reference NALs, interlaced and Annex-B streams, non-reference P
   pictures, uncertain access unit boundaries, and parameter-set changes.
-  VideoCore is independent. Legacy H.264 performance options are unchanged.
+  VideoCore is independent. Both ReAction and GadTools expose `VQ: Adaptive`.
 - `--srt=FILE` renders local SubRip captions in Amiga display-encoding text.
   AGA uses a dedicated screen, including when launched from AGA window mode.
   On RTG it selects ordinary P96/CGX presentation so captions have drawable
@@ -53,7 +63,7 @@ separate local checkout.
   (currently Matroska and MP4/MOV). It uses path, file size and datestamp.
   An explicit starting chapter takes precedence and EOF clears the
   bookmark. A new Workbench process reopened a saved bookmark at 4,000 ms.
-  All options above are native command-line switches.
+  The subtitle, track, chapter and resume options are command-line switches.
 
 ## H.264 validation and profiling
 
@@ -116,6 +126,13 @@ segment, redirect and chunked-transfer checks. This exercises common
 HTTP, HLS and demux code on the dev host. Native socket, AmiSSL and Roadshow
 coverage are distinct from the host result.
 
+An AmigaOS 3.2.2 snapshot with Roadshow and the emulated A2065 also played
+the jitter-and-disconnect MPEG-2 fixture to EOF. All 150 pictures were
+presented, including the two EOF-drained pictures. The server logged
+repeated nonzero Range requests. This run disabled audio and used local HTTP.
+The FS-UAE bsdsocket profile timed out on the same type of fixture before
+the first request reached the server.
+
 The supported optional Emu68 path is the documented `videocodec.library`
 driver stack. MintVID already checks the installed library, codec support
 and output limits, and falls back to the native decoder if opening a
@@ -147,8 +164,22 @@ sh player/tools/factory_reopen.sh /path/to/mrplay /tmp/mintvid-phase2/cycles.avi
 The Factory reopen check warms the video path and measures free Chip and
 Fast RAM, then opens and closes the same Cinepak file 50 times in one
 Workbench session. Every log must show six decoded and presented pictures.
+It passed with free Chip RAM at 1,959,936 bytes and free Fast RAM at
+137,720,448 bytes both before and after. Separate negative runs returned
+code 10 with a readable message for an invalid AVI and a truncated MKV.
 The endurance file is generated from the same 12 fps flash-and-tone signal.
-A thirty-minute pass requires 21,600 pictures and the EOF marker.
+A 30-minute Cinepak/PCM run reached EOF with all 21,600 pictures decoded
+and zero Paula starvations or FIFO sample drops. The run presented 11,341
+pictures and discarded 10,259 with the host reporting 97.8% total CPU use.
+An instrumented replay with the host busy showed that queued pictures
+became late together when the scheduler missed presentation deadlines.
+For example, reported clock steps reached over one second. The audio
+clock stayed within about 3 ms of the monotonic playback clock in that
+interval, the video queue still had pictures, and the pre-decode skip
+counters stayed at zero. The deadline drop therefore protected sync and
+audio. This run establishes decode and audio endurance under the tested
+conditions. Physical display cadence and long-run A/V drift need capture
+on the target hardware.
 The player times decode and display before the final reorder or audio
 drain. Keep both counts when comparing H.264 tests.
 
