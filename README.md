@@ -314,9 +314,9 @@ not honour stack cookies, run `Stack 320000` before starting the player.
 
 ### Native playback options
 
-- `--h264-speed=adaptive` gives audio priority when the native H.264 decoder
-  falls behind. It can omit a non-reference B picture in a progressive
-  MP4 or Matroska stream while retaining Quality reconstruction.
+- `--h264-speed=adaptive` measures what each picture costs and lowers the
+  H.264 quality as far as needed, down to keyframes only, so the sound keeps
+  playing. A very slow start also selects mono, low-rate sound.
 - `--srt=FILE` loads a local SubRip file and draws captions in a band below
   the video. Use Amiga display-encoding text. AGA captions use a dedicated
   screen, and RTG captions use the ordinary RTG display path.
@@ -667,7 +667,7 @@ B pictures when playback falls behind. Turbo is the default.
 | **Turbo** | Fast policy plus B-frame skipping. | The default: extra speed while preserving the P-frame reference chain. |
 | **Turbo+** | Skips both P- and B-frames. | Last-resort keyframe/slideshow mode; not recommended for normal viewing. |
 | **Smoosh** | Turbo, plus P/B pictures that are already late are not decoded. | Streams with no B-frames, such as YouTube 360p. Motion smears until the next keyframe, but the video keeps moving and audio comes first. |
-| **Adaptive** | Quality reconstruction. Skips a late disposable B picture or skips one to protect audio when the stream supports it. | Progressive MP4 and Matroska on the software decoder. |
+| **Adaptive** | Starts at Quality and steps down to Fast, Turbo, Smoosh and then keyframes only (Turbo+) when the CPU cannot keep up. Steps back up after a calm spell. If the first pictures are very slow, it also switches to mono, low-rate sound before playback starts. | When you do not want to choose, such as YouTube 360p on a 68060. |
 
 Balanced, Fast, Turbo, Turbo+ and Smoosh also disable deblocking on keyframes: leaving
 some pictures undegraded made the decoder filter the others against stale

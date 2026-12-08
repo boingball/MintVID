@@ -1433,6 +1433,18 @@ static mr_status h264_decode(mr_decoder *dec,
     return ret == IV_SUCCESS ? MR_EAGAIN : MR_EFORMAT;
 }
 
+mr_status mr_h264_restart(mr_decoder *dec)
+{
+    if (!dec || dec->codec != &mr_codec_h264 || !dec->priv) return MR_ERR;
+    return h264_recover(dec, NULL, 0);
+}
+
+int mr_h264_is_droppable(const mr_decoder *dec, const uint8_t *data, uint32_t len)
+{
+    return dec && dec->codec == &mr_codec_h264 && dec->priv && data &&
+           h264_au_droppable((const h264_state *)dec->priv, data, len);
+}
+
 void mr_h264_set_drop_nonsync(mr_decoder *dec, int drop)
 {
     h264_state *s;

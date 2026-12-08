@@ -31,6 +31,7 @@
 #include "../core/mr_srt.h"
 #include "../core/mr_play_options.h"
 #include "../core/mr_micro_rescue.h"
+#include "../core/mr_video_budget.h"
 #include "../core/mr_muldiv64.h"
 #include "../core/mr_yuv.h"
 #include "../core/mr_yuv_dither.h"
@@ -227,9 +228,6 @@ static uint64_t skip_trigger_exit_us(unsigned long entry_us)
     uint64_t half = (uint64_t)entry_us / 2u;
     return half < MICRO_RESCUE_EXIT_US ? half : MICRO_RESCUE_EXIT_US;
 }
-/* Smoosh drops late (or audio-starving) P/B pictures, but never more than
- * this long in a row - see smoosh_last_decode_us. */
-#define SMOOSH_MAX_DROP_RUN_US 1000000ULL
 /* How often the scheduler reads input on its own when no frame is queued -
  * see last_idle_poll_us. */
 #define IDLE_EVENT_POLL_US       40000ULL
@@ -1692,6 +1690,10 @@ static void decoded_audio_sink(void *user, const int16_t *pcm,
 }
 
 #define H264_ADAPTIVE (-2)
+static mr_adaptive g_adaptive;
+static mr_video_budget g_video_budget;
+/* What showing one picture took, added to the next decode's cost. */
+static unsigned long g_show_us;
 
 static int parse_media_index(const char *value, unsigned *index)
 {
@@ -1726,7 +1728,12 @@ static int chapter_target(const mr_demux *dx, uint64_t current, int forward,
 
 static mr_h264_speed_mode effective_h264_speed(int requested)
 {
-    if (requested == H264_ADAPTIVE) return MR_H264_SPEED_QUALITY;
+    if (requested == H264_ADAPTIVE)
+        return g_adaptive.level == MR_ADAPTIVE_KEYFRAMES ? MR_H264_SPEED_TURBO_PLUS :
+               g_adaptive.level == MR_ADAPTIVE_SMOOSH ? MR_H264_SPEED_SMOOSH :
+               g_adaptive.level == MR_ADAPTIVE_TURBO ? MR_H264_SPEED_TURBO :
+               g_adaptive.level == MR_ADAPTIVE_FAST ? MR_H264_SPEED_FAST :
+                                                      MR_H264_SPEED_QUALITY;
     if (requested == MR_H264_SPEED_QUALITY ||
         requested == MR_H264_SPEED_BALANCED ||
         requested == MR_H264_SPEED_FAST ||
@@ -1748,8 +1755,7 @@ static int apply_h264_speed(mr_decoder *dec, int requested, int verbose)
     const char *name;
     if (!dec || dec->codec != &mr_codec_h264) return 1;
     mode = effective_h264_speed(requested);
-    name = requested == H264_ADAPTIVE ? "Adaptive (Quality, disposable B skip)" :
-           mode == MR_H264_SPEED_SMOOSH ? "Smoosh (Turbo + late P-frames dropped, datamosh)" :
+    name = mode == MR_H264_SPEED_SMOOSH ? "Smoosh (Turbo + late P-frames dropped, datamosh)" :
            mode == MR_H264_SPEED_TURBO_PLUS ? "Turbo+ (PB-skip, keyframes only)" :
            mode == MR_H264_SPEED_TURBO ? "Turbo (B-skip, bilinear MC)" :
            mode == MR_H264_SPEED_FAST ? "Fast (bilinear MC)" :
@@ -1757,7 +1763,8 @@ static int apply_h264_speed(mr_decoder *dec, int requested, int verbose)
     if (!mr_h264_set_speed_mode(dec, mode)) return 0;
     if (verbose || requested == -1)
         printf("H.264 performance: %s%s\n", name,
-               requested == -1 ? " (automatic)" : "");
+               requested == -1 ? " (automatic)" :
+               requested == H264_ADAPTIVE ? " (Adaptive)" : "");
     return 1;
 }
 
@@ -2326,6 +2333,40 @@ static mr_audio *open_audio_output(const mr_audio_info *ai,
         audio = audio_open(MR_AUDIO_OUT_PAULA, mr_audio_decoder_rate(*dec),
                            (int)mr_audio_decoder_channels(*dec), 16);
     return audio;
+}
+
+/* Audio packets read before playback starts. If Adaptive finds the CPU too
+ * slow, the sound is reopened in mono at the low rate and these are decoded
+ * again, so nothing is lost and it stays in step with the picture. */
+#define EARLY_AUDIO_BYTES 65536u
+#define EARLY_AUDIO_PACKETS 256u
+static struct {
+    uint8_t *data;
+    uint32_t used, count;
+    uint32_t length[EARLY_AUDIO_PACKETS];
+    int      closed;            /* full, released or already used            */
+} early_audio;
+
+static void early_audio_release(void)
+{
+    free(early_audio.data);
+    early_audio.data = NULL;
+    early_audio.closed = 1;
+}
+
+static void early_audio_keep(const uint8_t *data, uint32_t len)
+{
+    if (early_audio.closed) return;
+    if (!early_audio.data)
+        early_audio.data = (uint8_t *)malloc(EARLY_AUDIO_BYTES);
+    if (!early_audio.data || early_audio.count == EARLY_AUDIO_PACKETS ||
+        len > EARLY_AUDIO_BYTES - early_audio.used) {
+        early_audio_release();
+        return;
+    }
+    memcpy(early_audio.data + early_audio.used, data, len);
+    early_audio.used += len;
+    early_audio.length[early_audio.count++] = len;
 }
 
 static int play_audio_only(mr_demux *dx, const mr_audio_info *ai,
@@ -3370,6 +3411,7 @@ int main(int argc, char **argv)
     }
     printf("decoder open: %s\n", codec->name);
     Flush(Output());
+    mr_adaptive_init(&g_adaptive, monotonic_us());
     if (!apply_h264_speed(&dec, h264_speed, want_time)) {
         player_status(MR_PLAYER_STATE_ERROR, codec->name,
                       "H.264 performance mode was rejected by decoder");
@@ -3389,7 +3431,7 @@ int main(int argc, char **argv)
     unsigned long smoosh_dropped = 0, smoosh_audio_dropped = 0;
     int smoosh_drop_req = 0, smoosh_audio_drop = 0;
     /* When Smoosh last let a video packet through to libavc; see
-     * SMOOSH_MAX_DROP_RUN_US. */
+     * core/mr_video_budget.h. */
     uint64_t smoosh_last_decode_us = 0;
     uint64_t last_idle_poll_us = 0;
     uint64_t last_output_check_us = 0;
@@ -4613,7 +4655,7 @@ int main(int argc, char **argv)
             if (late_us < -(int64_t)PRESENTATION_GUARD_US) continue;
             /* now/audio_before here only ever feed the --time show_us/
              * rtg-timing bookkeeping below - skip both otherwise. */
-            if (want_time) now = monotonic_us();
+            now = monotonic_us();
             {
                 unsigned long audio_before =
                     want_time && audio ? audio_buffered_ms(audio) : 0;
@@ -4650,6 +4692,7 @@ int main(int argc, char **argv)
             else
                 display_show_rgb(disp, front->rgb, front->width, front->height,
                                  front->stride, front->dirty_y0, front->dirty_y1);
+            g_show_us = (unsigned long)(monotonic_us() - now);
             player_first_frame_presented(disp, (int64_t)front->pts_us);
             if (h264_pipeline_diag_enabled && h264_pipeline_stage < 5) {
                 h264_pipeline_checkpoint_player("post-display-main",
@@ -5037,6 +5080,11 @@ int main(int argc, char **argv)
                         have_first_audio_pts = 1;
                     }
                     if (audio && audio_dec) {
+                        if (h264_speed == H264_ADAPTIVE) {
+                            if (playback_started || audio_early)
+                                early_audio_release();
+                            else early_audio_keep(pkt.data, pkt.len);
+                        }
                         trace_phase(&trace, "audio-decode");
                         /* stats.audio_decode_us only ever feeds the --time
                          * report; skip both monotonic_us() calls (each a
@@ -5067,6 +5115,9 @@ int main(int argc, char **argv)
                     int adaptive_h264 = h264_speed == H264_ADAPTIVE &&
                         codec == &mr_codec_h264;
                     int drop_disposable = 0;
+                    int h264_video = codec == &mr_codec_h264;
+                    int droppable = 0;
+                    uint64_t cost_from_us = 0;
                     int skip_stale_output;
                     int skip_reason_queue_full = 0, skip_reason_pts_late = 0,
                         skip_reason_micro_rescue = 0;
@@ -5299,23 +5350,79 @@ int main(int argc, char **argv)
                      * refilled buffer, the audio clock stalled, and after
                      * 4 s of that live-resync fired - the "disconnect,
                      * Buffering..., reconnect" cycle. */
-                    smoosh_audio_drop = smoosh_mode && playback_started &&
-                        (rescue_active ||
-                         (audio && audio_ms < AUDIO_RESCUE_ENTRY_MS));
+                    mr_h264_set_input_annexb(&dec, pkt.is_annexb);
+                    droppable = h264_video &&
+                        mr_h264_is_droppable(&dec, pkt.data, pkt.len);
+                    /* Wait for a first picture, so a restart below cannot
+                     * leave the screen black until the next keyframe. */
+                    if (adaptive_h264 && (playback_started || qcount)) {
+                        int was_keyframes = g_adaptive.level == MR_ADAPTIVE_KEYFRAMES;
+                        int pressure = playback_started &&
+                            ((audio && audio_ms < AUDIO_RESCUE_ENTRY_MS) ||
+                             (pkt.has_pts && (int64_t)packet_clock_us -
+                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
+                                 500000));
+                        if (mr_adaptive_update(&g_adaptive, &g_video_budget,
+                                               (unsigned long)period_us, pressure,
+                                               monotonic_us())) {
+                            if (!apply_h264_speed(&dec, h264_speed,
+                                                  want_time || live_diag))
+                                break;
+                            if (was_keyframes !=
+                                    (g_adaptive.level == MR_ADAPTIVE_KEYFRAMES) &&
+                                mr_h264_restart(&dec) != MR_OK)
+                                break;
+                            if (g_adaptive.level >= MR_ADAPTIVE_SMOOSH &&
+                                audio && audio_dec && !early_audio.closed &&
+                                !playback_started && !audio_early &&
+                                (!audio_mono || !audio_low_rate)) {
+                                uint32_t k, at = 0;
+                                trace.audio = presenter.audio = control_audio = NULL;
+                                audio_close(audio);
+                                mr_audio_decoder_close(audio_dec);
+                                audio_mono = audio_low_rate = 1;
+                                audio = open_audio_output(ai, audio_out, 1, 1, &audio_dec);
+                                if (!audio || !audio_dec) {
+                                    printf("audio: could not reopen for Adaptive\n");
+                                    break;
+                                }
+                                audio_set_volume(audio, control_volume);
+                                trace.audio = presenter.audio = control_audio = audio;
+                                for (k = 0; k < early_audio.count; k++) {
+                                    mr_audio_decoder_feed(audio_dec, early_audio.data + at,
+                                                          early_audio.length[k],
+                                                          decoded_audio_sink, audio);
+                                    at += early_audio.length[k];
+                                }
+                                early_audio_release();
+                                audio_ms = audio_buffered_ms(audio);
+                                printf("Adaptive: mono, low-rate sound (%u Hz)\n",
+                                       mr_audio_decoder_rate(audio_dec));
+                            }
+                            smoosh_mode = g_adaptive.level == MR_ADAPTIVE_SMOOSH;
+                            if (smoosh_mode) smoosh_last_decode_us = monotonic_us();
+                        }
+                    }
+                    /* Before playback starts there is no lateness, but once
+                     * one picture is ready the rest only delay the sound. */
+                    smoosh_audio_drop = smoosh_mode && audio &&
+                        (playback_started || qcount > 0) &&
+                        mr_video_budget_drop(&g_video_budget, audio_ms,
+                            audio_capacity_ms(audio),
+                            smoosh_last_decode_us
+                                ? monotonic_us() - smoosh_last_decode_us : 0);
                     smoosh_drop_req = smoosh_audio_drop ||
                         (smoosh_mode && playback_started && pkt.has_pts &&
                          (int64_t)packet_clock_us -
                             ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                             (int64_t)period_us);
-                    /* Never drop everything: if nothing has reached the
-                     * decoder for SMOOSH_MAX_DROP_RUN_US, let this packet
-                     * through whatever audio or lateness say, so the
-                     * picture keeps (smeared) moving at >= ~1 fps instead
-                     * of waiting for a keyframe that on YouTube can be
-                     * many seconds away. */
-                    if (smoosh_drop_req && smoosh_last_decode_us &&
-                        now - smoosh_last_decode_us > SMOOSH_MAX_DROP_RUN_US)
-                        smoosh_drop_req = smoosh_audio_drop = 0;
+                    /* Lateness alone must not stop the picture: let one
+                     * through each second if the sound can afford it. The
+                     * budget above insists on one after a longer gap. */
+                    if (smoosh_drop_req && !smoosh_audio_drop &&
+                        smoosh_last_decode_us &&
+                        monotonic_us() - smoosh_last_decode_us > MR_BUDGET_RUN_US)
+                        smoosh_drop_req = 0;
                     mr_h264_set_drop_nonsync(&dec, smoosh_drop_req);
                     if (adaptive_h264) {
                         /* Leave reconstruction at Quality. Decoding fewer
@@ -5360,7 +5467,7 @@ int main(int argc, char **argv)
                      * deadlines while one access unit is being decoded. */
                     display_before_decode = stats.display_us;
                     presenter.released = 1;
-                    a = monotonic_us();
+                    cost_from_us = a = monotonic_us();
                     decode_status = mr_decoder_decode(&dec, pkt.data, pkt.len);
                     decode_end = monotonic_us();
                     presenter.released = 0;
@@ -5437,7 +5544,8 @@ int main(int argc, char **argv)
                         quit = 1;
                         continue;
                     }
-                    if (decode_status == MR_SKIPPED) {
+                    int picture_skipped = decode_status == MR_SKIPPED;
+                    if (picture_skipped) {
                         /*
                          * Turbo deliberately omitted this source picture.
                          * No display frame is queued, but its media-time slot
@@ -5720,6 +5828,10 @@ drain_decoded_output:
                         first_decoded_output = 0;
                         decode_status = mr_decoder_drain(&dec);
                     }
+                    if (h264_video && !picture_skipped)
+                        mr_video_budget_note(&g_video_budget, !droppable,
+                            (unsigned long)(monotonic_us() - cost_from_us) +
+                            g_show_us);
                 }
                 if (want_time && ready_before && due_before < 0) {
                     uint64_t refill_elapsed = monotonic_us() - refill_started;

@@ -100,6 +100,12 @@ void mr_h264_set_skip_output(mr_decoder *dec, int skip);
  * without freezing the picture until the next keyframe. Anything the
  * classifier cannot parse is treated as a keyframe and decoded. */
 void mr_h264_set_drop_nonsync(mr_decoder *dec, int drop);
+/* Start libavc afresh with the same settings, continuing at the next
+ * keyframe. Needed after switching to or from Turbo+ mid-stream, because
+ * libavc fixes its output delay at the first picture. */
+mr_status mr_h264_restart(mr_decoder *dec);
+/* Whether that would drop this access unit (it holds no keyframe). */
+int mr_h264_is_droppable(const mr_decoder *dec, const uint8_t *data, uint32_t len);
 /* Off by default. When enabled, decoded frames come back as
  * MR_PIX_YUV420P (dec->frame.data/stride = Y, u_data/u_stride = Cb,
  * v_data/v_stride = Cr) instead of MR_PIX_RGB24 - no RGB24 buffer is

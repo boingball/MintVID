@@ -7,6 +7,9 @@ player/mr_ac3_check
 player/mr_aac_decim_check
 player/mr_aac_mono_check
 player/mr_mp2_check
+player/mr_mp2_synth16_check
+player/mr_video_budget_check
+player/mr_twitch_check
 player/.hostobj/
 player/mr_codec_registry_check
 player/mr_codec_fallback_check

@@ -69,3 +69,26 @@ The 68k assembly matched the C decoder exactly on Twitch captures in Fast, Turbo
 YouTube in Adaptive stayed black at "Display open; buffering first frame...". Playback waits for about 400 ms of sound, which took 8 or 9 full-quality 640x360 pictures. The first picture is now shown as soon as it is decoded. On the 68060 emulator with a local 640x360 file the black time fell from 11.7 s to 4.5 s. Decoding speed is unchanged, so Turbo or Turbo+ remains the sensible choice for 360p at 50 MHz.
 
 An offline Twitch channel left "Reading response from usher.ttvnw.net..." in the controller although the player had exited. Stopping the fetch worker ran the progress hook once more and replaced the final status. A final status is now kept. Reproduced and checked through the MintVID window on the 68060 emulator. The earlier stuck "Waiting for www.youtube.com" may have had the same cause.
+
+## Adaptive levels, MP2 and MJPEG speed (8 December 2026, late)
+
+Physical results from Darren's A1200/68060 at 50 MHz with `1.5.0_261208-2110-test`:
+
+- Twitch 160p: 2-3 fps, perfect sound. The "060 fast" preset always uses Smoosh, mono and low-rate sound, whatever VQ says.
+- Twitch 360p, Turbo, mono, low rate, HAM8: about 0.3 fps, good sound.
+- YouTube 360p: Turbo+ with mono, low-rate sound was watchable. Smoosh with the same sound settings kept pausing.
+- `mintvid_mpeg1_100p_25fps.mpg` (5 s, 134x100, mono MP2): audio decode 7042 ms, video decode 1791 ms, conversion 1908 ms, display 1244 ms, elapsed 12618 ms, 85 starvations. The MPEG-2 version: audio decode 7040 ms.
+- `mintvid_mjpeg_100p_25fps.avi` (5 s): video decode 11499 ms (92 ms a picture), elapsed 16813 ms.
+
+Changes:
+
+- **Adaptive** steps through Quality, Fast, Turbo, Smoosh and Turbo+ (`core/mr_video_budget.h`). Emulated 68060, 24 s 360p clip: the old Adaptive had not finished after 200 s; the new one took 32.8 s with 2 starvations, against 26.7 s and 4 with Darren's manual settings.
+- **Smoosh** waits for enough buffered sound to cover the next picture. At 160p, starvations fell from 2 to 0 and the longest picture gap from 3.9 to 2.0 s. At 360p it barely helped (1012 to 967).
+- **MP2 on the 68060** uses a 16-bit synthesis window, table scale factors and a faster bit reader. 2.8 times as fast in QEMU for mono at 22 kHz. The window's error is at most 6 of 32768 on the files tried. The other two changes are exact.
+  In the player on the 68060 emulator, a 12 s MPEG-1 clip went from 37.5 to
+  10.1 s of audio decoding and from 54.1 to 27.5 s overall.
+- **MJPEG** reads bits through a lookup table and converts colour per chroma sample. Output is identical over 185 JPEGs and 900 damaged ones. About twice as fast in QEMU.
+
+None of these has run on the physical machine yet. Run the three `--benchmark` clips above again for a direct comparison.
+
+The publisher copies the source again for each compiler it tries. Publish from `~/dev/builds/MintVID-publish`, not from the folder being edited. Builds 1821 and 2029 picked up uncommitted work that way: 1821 also has the YouTube retry, 2029 also shows the first picture early.
