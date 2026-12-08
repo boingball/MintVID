@@ -14,7 +14,7 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT INT TERM
-python3 "$fixture" --root "$corpus" --port-file "$tmp/port" > "$tmp/server.log" 2>&1 &
+python3 "$fixture" --root "$corpus" --live-segments 4 --port-file "$tmp/port" > "$tmp/server.log" 2>&1 &
 server=$!
 attempt=0
 until [ -s "$tmp/port" ]; do
@@ -46,5 +46,6 @@ check "$corpus/h264-live.mp4" 200
 check "$corpus/h264-live.ts" 200
 check "$base/media/h264-live.ts" 200
 check "$base/media/hls/media.m3u8" 200
+check "$base/live/playlist.m3u8" 200
 check "$base/jitter/drop/media/hls/media.m3u8" 200
 check "$base/media/discontinuity/media.m3u8" 400

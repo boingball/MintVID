@@ -78,6 +78,16 @@ pictures on 030, including drain. The muted MPEG-2 TS test showed
 211 underruns. Harness deadlines were inconclusive on several
 MP2 combinations. These are emulator observations under varying load.
 
+| Candidate Factory profile, video-only PS | MPEG-1 loop | MPEG-2 loop | Pictures shown per file, including drain |
+| --- | ---: | ---: | ---: |
+| 68020 A1200, 8 MiB Fast RAM | 50.079 s | 51.944 s | 144 of 150 |
+| 68030 A1200, AGA | 8.676 s | 8.935 s | 144 of 150 |
+| 68040 Picasso96 | 12.648 s | 11.450 s | 144 of 150 |
+
+All six presented the last timed picture at 5.880 s. Profiles and
+concurrent host load differ, so the elapsed times should not be used
+to rank physical processors.
+
 ## Reproduction
 
 ```sh

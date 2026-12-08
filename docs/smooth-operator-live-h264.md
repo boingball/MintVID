@@ -73,7 +73,7 @@ last checkpoint before re-running. Run with legacy and candidate
 binaries against the same controlled source before attributing a regression.
 
 The host passed 200 decoded pictures for local MP4, local TS, HTTP TS,
-segmented HLS and interrupted HLS, and 400 for the two discontinuous
+segmented HLS, sliding live HLS and interrupted HLS, and 400 for the two discontinuous
 epochs. Every RGB hash matched the equivalent picture in the local MP4.
 The Adaptive differential check retained all 200 Annex-B pictures and
 104 MP4 pictures with matching pixels, skipping 96 disposable MP4
@@ -85,3 +85,40 @@ load. Its MP4 and HLS trials timed out. The Phase 3 local TS, HTTP TS
 and HLS trials also timed out. These trials establish a stress case,
 but no emulator deadline or successful host decode classifies the
 physical corruption as a regression. Keep the physical P1 open.
+
+The diagnostic 68060 build completed local TS, direct HTTP TS and
+finite HLS with all 200 pictures decoded, counting four EOF-drained
+pictures. The player showed 104 on local TS and nine on each network
+run under Skip Frames. Its full-quality local MP4 run exceeded the
+profile deadline. These render and scheduling figures are under varying
+host load. The low network presentation count still needs work.
+
+A separate Roadshow test held an HLS segment body for 40 seconds after
+its headers. Escape during the wait produced `stop: quit` and the
+process returned in about one second. This covers cancellable socket
+polling with the emulator network stack. The failed interrupted
+discontinuity trial used short responses, an independent buffered-read
+condition.
+
+Private diagnostic Testing build `1.5.0_261208-1411-test` carries the
+TS integrity checks, HLS Stop cancellation, and both trace options.
+It passed the 020 AGA, 030 Workbench, 040 Picasso96 and 060 HAM6 smoke
+checks. It was built from `68ace57`.
+
+The buffered-fetch follow-up resumes a finite interrupted body when
+the preceding response advanced. It reuses the allocation and accepts
+at most eight reconnects. The host byte comparison passed. A Workbench
+Roadshow run forced connection closures after each 64 KiB of the
+364 KiB initial segment, made five Range requests and reported the
+expected 284×160 H.264 stream. This was an open/probe check. Full
+live stream recovery remains part of physical acceptance. The
+buffered-fetch follow-up landed after the diagnostic package snapshot.
+
+For the physical trace, reproduce once with the ordinary build, then
+start the same source with monitoring enabled. The second command
+captures the most recent decoder call before a stall.
+
+```text
+mrplay >RAM:MintVID-live.log "https://www.twitch.tv/amiga_cammy" --ham6 --kalms-c2p --h264-speed=adaptive --no-throughput --live-diag
+mrplay "https://www.twitch.tv/amiga_cammy" --ham6 --kalms-c2p --h264-speed=adaptive --no-throughput --h264-trace
+```

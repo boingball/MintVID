@@ -287,6 +287,7 @@ def main():
                              "closing, forcing a byte-range resume")
     parser.add_argument("--stall-file", help="pause after headers for this file basename")
     parser.add_argument("--stall-seconds", type=float, default=15.0)
+    parser.add_argument("--live-segments", type=int, default=6)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -304,7 +305,7 @@ def main():
     server.stall_seconds = args.stall_seconds
     # Live HLS playlist state: total segments to publish, sliding-window size,
     # and the poll counter that advances the window on each GET.
-    server.live_total = 6
+    server.live_total = args.live_segments
     server.live_window = 3
     server.live_poll = 0
     server.live_lock = threading.Lock()

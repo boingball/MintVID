@@ -19,6 +19,11 @@ encode -f lavfi -i 'testsrc2=s=284x160:r=25:d=8' \
 encode -i h264-live.mp4 -map 0 -c copy -f mpegts h264-live.ts
 encode -i h264-live.mp4 -map 0 -c copy -f hls -hls_time 1.5 -hls_list_size 0 \
     -hls_flags independent_segments -hls_segment_filename 'hls/seg%02d.ts' hls/media.m3u8
+i=0
+for segment in hls/seg*.ts; do
+    cp "$segment" "hls/lseg$i.ts"
+    i=$((i + 1))
+done
 cp h264-live.ts discontinuity/first.ts
 encode -i h264-live.mp4 -map 0 -c copy -output_ts_offset 18 \
     -mpegts_flags +initial_discontinuity -f mpegts discontinuity/second.ts
