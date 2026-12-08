@@ -312,6 +312,26 @@ continues to build the lighter codecs without libavc.
 substantially more stack than the classic Shell default. On systems that do
 not honour stack cookies, run `Stack 320000` before starting the player.
 
+### Native playback options
+
+- `--h264-speed=adaptive` gives audio priority when the native H.264 decoder
+  falls behind. It can omit a non-reference B picture in a progressive
+  MP4 or Matroska stream while retaining Quality reconstruction.
+- `--srt=FILE` loads a local SubRip file and draws captions in a band below
+  the video. Use Amiga display-encoding text. AGA captions use a dedicated
+  screen, and RTG captions use the ordinary RTG display path.
+- `--audio-track=N` selects a supported Matroska audio track when opening
+  the file. `--info` shows the number of choices and the selected track's
+  sample rate. Track and chapter numbers start at 1.
+- `--chapter=N` opens a seekable Matroska file at the keyframe for that
+  chapter. `[` and `]` move through the chapters during playback.
+- `--resume` remembers where you last stopped a seekable local video in
+  `ENVARC:`. Playback resumes at a keyframe and clears the bookmark when it
+  finishes. An explicit starting chapter takes precedence.
+
+See [Smooth Operator phase 2](docs/smooth-operator-phase2.md) for results
+and the physical hardware acceptance checks.
+
 The normal Amiga build remains 68030-compatible. Optimised 68040 and 68060
 builds can be selected explicitly, or packaged together in `player/release/`:
 
