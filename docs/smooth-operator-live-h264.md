@@ -93,6 +93,13 @@ run under Skip Frames. Its full-quality local MP4 run exceeded the
 profile deadline. These render and scheduling figures are under varying
 host load. The low network presentation count still needs work.
 
+The packaged 68060 executable also presented all 27 pictures in a short
+video-only render control remuxed from the same H.264 source. AGA, native
+HAM6/Kalms, native HAM8 and Picasso96 each showed 23 timed pictures and
+four EOF-drained pictures without scheduler drops. The RTG profile used
+a 68060 override. This isolates local renderer selection and output
+progress from AAC and network delivery.
+
 A separate Roadshow test held an HLS segment body for 40 seconds after
 its headers. Escape during the wait produced `stop: quit` and the
 process returned in about one second. This covers cancellable socket
