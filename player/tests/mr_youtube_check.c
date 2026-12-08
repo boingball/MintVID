@@ -44,7 +44,14 @@ static int fake_youtube(const char *url, const mr_http_options *options,
                    "manifest.googlevideo.com/vod/index.m3u8\"}}";
     } else if (post_json && strstr(post_json, "\"clientName\":\"ANDROID\"")) {
         mock_android++;
-        body = "{\"streamingData\":{\"formats\":[{\"itag\":18,"
+        /* 6: OK without formats twice, then complete. 7: never complete.
+         * 8: refused. */
+        if (mock_mode == 7 || (mock_mode == 6 && mock_android < 3))
+            body = "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                   "\"streamingData\":{\"expiresInSeconds\":\"21540\"}}";
+        else if (mock_mode == 8)
+            body = "{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\"}}";
+        else body = "{\"streamingData\":{\"formats\":[{\"itag\":18,"
                "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, "
                "mp4a.40.2\\\"\",\"url\":\"https://r1.googlevideo.com/"
                "mp4\"}]}}";
@@ -289,6 +296,22 @@ int main(int argc, char **argv)
            media_kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_360P &&
            mock_gets == 1 && mock_safari == 0 && mock_android == 1,
            "360p setting retains existing Android request order");
+    base_options.hls_low = 0;
+    for (mock_mode = 6; mock_mode <= 8; mock_mode++) {
+        int ok;
+        mock_android = 0;
+        ok = mr_youtube_resolve_media(
+            "https://www.youtube.com/watch?v=abcdefghijk", &base_options,
+            out, sizeof out, &media_kind);
+        if (mock_mode == 6)
+            expect(ok && mock_android == 3 &&
+                   media_kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_360P,
+                   "OK reply without formats is asked again");
+        else
+            expect(!ok && mock_android == (mock_mode == 7 ? 6 : 1),
+                   mock_mode == 7 ? "empty replies stop after six tries"
+                                  : "a refused video is not asked again");
+    }
     mr_http_set_fetch_override(NULL);
 
     if (failures) return 1;

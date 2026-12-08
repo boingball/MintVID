@@ -46,4 +46,8 @@ Host: 900 of 900 ad pictures (123 before) and 240 of 240 stream pictures match F
 
 Emulated 68060, HAM6/Kalms, HLS over Roadshow. Ad only (900 pictures): `37bdd54` Quality and the 1411 build Adaptive each showed 4; the fix showed 621 and was still playing at the 240 s limit. Ad then stream (420 pictures): 1411 Adaptive showed 5; the fix showed 328 and was still playing at 150 s.
 
-Still open: physical acceptance. These Twitch samples have few or no disposable pictures that Adaptive can use, because it keeps every Annex-B picture. With the empty-queue guard, Skip Frames shed nothing in these runs and audio starved at about 3 fps. Judge speed on the real 68060. The YouTube wait and MPEG-1/2 P1 were not investigated.
+Still open: physical acceptance. These Twitch samples have few or no disposable pictures that Adaptive can use, because it keeps every Annex-B picture. With the empty-queue guard, Skip Frames shed nothing in these runs and audio starved at about 3 fps. Judge speed on the real 68060. The MPEG-1/2 P1 was not investigated.
+
+### YouTube wait
+
+Darren's URL (`X4fmWAIv7FE`) stalled, then played on another click. About half of the ANDROID player replies for it say `OK` but contain no muxed format, at random, and the other clients refuse it. The resolver now asks up to six times while the reply is `OK` without media. Host: 12 of 12 opened (3 of 8 before). Emulated 68060 over Roadshow/AmiSSL: played after two empty replies. Both YouTube windows now also read the player's final status from `T:`, so a failure is shown after its port closes. That window change is compiled but not exercised. The 1.8 MB watch page is still fetched first and is a large part of the startup time on a 68060. A network stall on the physical machine has not been ruled out.

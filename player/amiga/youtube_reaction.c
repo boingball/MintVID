@@ -258,17 +258,26 @@ static void poll_timer_close(void)
     }
 }
 
+/* Set at launch. The player's last message is also kept in T:, so a failure
+ * is shown even if its port closed before this window next looked. */
+static int final_status_pending;
+
 static void poll_player_status(Object *status, struct Window *window,
                                ULONG *seq, char *out, size_t out_size)
 {
     mr_player_status ps;
     if (!mr_player_status_read(&ps)) {
         *seq = 0;
-        return;
+        if (!final_status_pending || !mr_player_status_read_final(&ps))
+            return;
+    } else {
+        if (ps.seq == *seq)
+            return;
+        *seq = ps.seq;
     }
-    if (ps.seq == *seq)
-        return;
-    *seq = ps.seq;
+    if (ps.state == MR_PLAYER_STATE_UNSUPPORTED ||
+        ps.state == MR_PLAYER_STATE_ERROR || ps.state == MR_PLAYER_STATE_ENDED)
+        final_status_pending = 0;
     switch (ps.state) {
     case MR_PLAYER_STATE_STARTING:
     case MR_PLAYER_STATE_OPENING:
@@ -313,6 +322,7 @@ static int stop_player(void)
 {
     struct MsgPort *port;
     int had_player, waited;
+    final_status_pending = 0;
     Forbid();
     port = FindPort((CONST_STRPTR)MR_IPTV_PLAYER_PORT);
     if (port)
@@ -360,6 +370,7 @@ static int start_video(const mr_youtube_search_result *video,
     stop_player();
     if (player_is_running())
         return 0;
+    mr_player_status_clear_snapshot();
     seglist = mr_load_external_player(options, arguments, sizeof(arguments),
                                       watch_url, NULL, NULL);
     if (!seglist)
@@ -412,6 +423,7 @@ static int start_video(const mr_youtube_search_result *video,
         UnLoadSeg(seglist);
         return 0;
     }
+    final_status_pending = 1;
     return 1;
 }
 
