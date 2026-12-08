@@ -10,8 +10,10 @@ separate local checkout.
 
 The first phase-2 package is `MintVID/Testing/1.5.0_261207-2359-test`
 at `5224bb3c`. The publisher passed 020 with Fast RAM, the 030 Workbench
-launcher, 040 Picasso96, and 060 HAM6. Later commits add a stricter H.264
-classifier and expose Adaptive in both native launchers.
+launcher, 040 Picasso96, and 060 HAM6. The checkpoint package
+`MintVID/Testing/1.5.0_261208-0033-test` at `1a914c62` passed the same
+four checks. It adds the stricter H.264 classifier and Adaptive in both
+native launchers. The phase-1 archive SHA-256 matched the preserved copy.
 
 ## Playback fixes and controls
 
@@ -36,6 +38,13 @@ classifier and expose Adaptive in both native launchers.
   two at EOF on each. They logged 199 and 222 Paula starvations respectively.
   These runs were under host load. At that throughput, a 650-second test
   budget gives a five-minute file insufficient time to complete.
+  The original 299.8 s fixture was still running on the 060 profile after
+  929.033 s. A controlled Escape stopped it cleanly for the checkpoint.
+  It decoded 6,399 pictures, presented 1,525, and logged 5,735 Paula
+  starvations. MP2 decoding used 760.292 s, about 82% of elapsed time, and
+  video decoding used 72.830 s. This reproduces active progress well past
+  the earlier 650-second timeout and points to decode throughput and audio
+  starvation. The longer replay intentionally has no EOF result.
 - `--h264-speed=adaptive` is opt-in for the software H.264 path. During
   playback it can skip a length-prefixed sample when audio is short or the
   picture misses its presentation deadline. It keeps the Quality decoder.
@@ -43,6 +52,8 @@ classifier and expose Adaptive in both native launchers.
   excludes reference NALs, interlaced and Annex-B streams, non-reference P
   pictures, uncertain access unit boundaries, and parameter-set changes.
   VideoCore is independent. Both ReAction and GadTools expose `VQ: Adaptive`.
+  The command-line options round-trip check passed, and the GadTools
+  Workbench capture shows the persisted Adaptive option restored.
 - `--srt=FILE` renders local SubRip captions in Amiga display-encoding text.
   AGA uses a dedicated screen, including when launched from AGA window mode.
   On RTG it selects ordinary P96/CGX presentation so captions have drawable
@@ -133,6 +144,12 @@ repeated nonzero Range requests. This run disabled audio and used local HTTP.
 The FS-UAE bsdsocket profile timed out on the same type of fixture before
 the first request reached the server.
 
+A Roadshow run with Cinepak/PCM and the forced HTTP interruptions decoded
+all 144 pictures and reached EOF. It presented 128, with 18 Paula starvations
+and zero dropped PCM samples. The request log confirms Range recovery with
+read-ahead disabled. Continuous audio across the same injected outages is
+still an open requirement.
+
 The supported optional Emu68 path is the documented `videocodec.library`
 driver stack. MintVID already checks the installed library, codec support
 and output limits, and falls back to the native decoder if opening a
@@ -144,6 +161,11 @@ VideoCore device interfaces are outside this AmigaOS path. The separate
 `mrberry` launcher uses a different interface.
 [Emu68 driver stack](https://github.com/rondoval/emu68-driver-stack) ·
 [Emu68 VideoCore interface](https://github.com/rondoval/emu68-vchiq-library)
+
+The checkpoint also retains the last video packet read during live
+resynchronisation, which may carry a reference picture. The branch builds
+and passes the package smoke tests. Triggering that specific catch-up
+boundary during native network playback remains an open test.
 
 ## Reproducing the checks
 
@@ -183,6 +205,24 @@ on the target hardware.
 The player times decode and display before the final reorder or audio
 drain. Keep both counts when comparing H.264 tests.
 
+## Native profile checks
+
+- ECS with a 68020 CPU override and 8 MiB Fast RAM presented all six
+  pictures through true six-plane HAM6. The AGA profile exercised the
+  ordinary AGA screen, HAM6, HAM8 and the 32-colour compatibility mode.
+  Its twelve-second caption runs reached EOF and decoded all 144 frames.
+  Both captions were visible in the five-, six- and eight-plane paths.
+- CD32 with 8 MiB Fast RAM presented six Cinepak frames with `Stack 64000`.
+  The 8,000-byte attempt stalled. The same CPU-specific binary returned
+  code 10 during H.264 decoder setup at 128,000 and 320,000 bytes. A smaller
+  64×48 baseline clip also failed on CD32. The High Profile fixture failed
+  on the ROM-only A1200 with 8 MiB Fast RAM and played all 24 pictures
+  using the same binary on the accelerated 030 profile with 64 MiB Fast
+  RAM. The tests establish a limit for these configurations. The cause of
+  the restricted setup failure still needs an allocation trace or a
+  controlled memory sweep. The stack cookie and launcher default remain
+  320,000 bytes.
+
 ## Physical hardware acceptance
 
 - A1200/68020 with Fast RAM and CD32/68EC020. Launch from the supplied
@@ -205,3 +245,15 @@ drain. Keep both counts when comparing H.264 tests.
   selection, CPU use, picture order, resize/seek, and audio clocks.
   Repeat with `--no-videocore` and with a session that cannot be opened.
   The Factory profiles cannot substitute for these tests.
+
+## Continuation
+
+1. Profile MP2 synthesis and PCM delivery on physical 030/060 hardware,
+   compare against the saved short and five-minute fixtures, and target
+   continuous audio before reducing any playback quality.
+2. Instrument H.264 startup allocations and test the same binary and clip
+   while varying Fast RAM on one profile. Use the result to set actionable
+   CD32 memory guidance and validate safe stack settings.
+3. Capture the stress clips on physical AGA/RTG and PiStorm. Measure video
+   cadence, audio underruns, and A/V skew before further renderer or
+   hardware recovery changes.
