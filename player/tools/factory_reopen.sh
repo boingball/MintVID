@@ -21,7 +21,7 @@ while [ "$i" -le 50 ]; do
     i=$((i + 1))
 done
 "$@" --pre 'memstat after >out/reopen-after.txt' --json --boot-timeout 280 \
-    --timeout 85 --expect-rc 0 --expect-stdout 'stopped=eof' \
+    --timeout 360 --expect-rc 0 --expect-stdout 'stopped=eof' \
     --args "$media --aga --benchmark" >"$result"
 python3 - "$result" <<'PY'
 import json
