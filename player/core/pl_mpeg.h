@@ -4008,12 +4008,17 @@ struct plm_audio_t {
 	const plm_quantizer_spec_t *allocation[2][32];
 	uint8_t scale_factor_info[2][32];
 	int scale_factor[2][32][3];
+	int scale_table[64];      /* MintVID: resolved once, see create */
 	int sample[2][32][3];
 
 	plm_samples_t samples;
 	int32_t D[1024];
 	int32_t V[2][1024];
 	int64_t U[32];
+#if defined(MR_CPU_68060) || defined(PLM_AUDIO_SYNTH16)
+	int16_t D16[1024];        /* MintVID: see plm_audio_synth16() */
+	int16_t H[2][1024];
+#endif
 };
 
 int plm_audio_find_frame_sync(plm_audio_t *self);
@@ -4023,6 +4028,9 @@ const plm_quantizer_spec_t *plm_audio_read_allocation(plm_audio_t *self, int sb,
 void plm_audio_read_samples(plm_audio_t *self, int ch, int sb, int part); 
 void plm_audio_idct36(int s[32][3], int ss, int32_t *d, int dp);
 static int16_t plm_audio_clamp(int64_t value);
+#if defined(MR_CPU_68060) || defined(PLM_AUDIO_SYNTH16)
+static void plm_audio_synth16_window(int16_t *d16, const int32_t *d);
+#endif
 
 plm_audio_t *plm_audio_create_with_buffer(plm_buffer_t *buffer, int destroy_when_done) {
 	plm_audio_t *self = (plm_audio_t *)PLM_MALLOC(sizeof(plm_audio_t));
@@ -4036,6 +4044,15 @@ plm_audio_t *plm_audio_create_with_buffer(plm_buffer_t *buffer, int destroy_when
 
 	memcpy(self->D, PLM_AUDIO_SYNTHESIS_WINDOW, 512 * sizeof(int32_t));
 	memcpy(self->D + 512, PLM_AUDIO_SYNTHESIS_WINDOW, 512 * sizeof(int32_t));
+#if defined(MR_CPU_68060) || defined(PLM_AUDIO_SYNTH16)
+	plm_audio_synth16_window(self->D16, self->D);
+#endif
+
+	// Resolve every scalefactor index. 63 is silence.
+	for (int i = 0; i < 63; i++) {
+		int shift = i / 3;
+		self->scale_table[i] = (PLM_AUDIO_SCALEFACTOR_BASE[i % 3] + ((1 << shift) >> 1)) >> shift;
+	}
 
 	// Attempt to decode first header
 	self->next_frame_data_size = plm_audio_decode_header(self);
@@ -4461,6 +4478,61 @@ static void plm_audio_synth_window(const int32_t *d, const int32_t *v,
 	}
 }
 
+/* 16-bit synthesis window, for CPUs without a 32x32->64 multiply.
+ *
+ * The exact window needs a 64-bit product per tap. The 68060 has no such
+ * instruction, and building one took about 70 instructions: on a real 50 MHz
+ * 68060, five seconds of mono MP2 needed seven seconds to decode. muls.w
+ * takes two cycles, so this keeps the history and the window in 16 bits.
+ *
+ * Window values are scaled by 2 * 8192 / 66562, so a 13-bit shift of the sum
+ * replaces the exact path's division by -66562. The history drops one bit and
+ * saturates. mr_mp2_synth16_check pins the resulting error against the exact
+ * window. */
+#if defined(MR_CPU_68060) || defined(PLM_AUDIO_SYNTH16)
+#define PLM_AUDIO_USE_SYNTH16 1
+#define PLM_AUDIO_SYNTH16_SHIFT 13
+
+static void plm_audio_synth16_window(int16_t *d16, const int32_t *d) {
+	for (int i = 0; i < 512; ++i) {
+		int32_t v = -d[i] * 16384;      /* |d| <= 75038: fits 32 bits */
+		v = (v + (v < 0 ? -33281 : 33281)) / 66562;
+		d16[i] = d16[i + 512] = (int16_t)v;
+	}
+}
+
+/* Narrow the 64 values the transform has just written. */
+static void plm_audio_synth16_history(int16_t *h, const int32_t *v, int count) {
+	for (int i = 0; i < count; ++i) {
+		int32_t x = (v[i] + 1) >> 1;
+		h[i] = x == (int16_t)x ? (int16_t)x : (int16_t)(x < 0 ? -32768 : 32767);
+	}
+}
+
+static void plm_audio_synth16(const int16_t *d, const int16_t *h, int v_pos,
+                              int16_t *out, int step, int decim) {
+	int v_start = (v_pos & 127) >> 1;
+	const int16_t *dp = d + 512 - (v_pos >> 1);
+	const int16_t *a = h + v_start;
+	const int16_t *b = h + 96 - v_start;
+	for (int i = 0; i < 32; i += decim) {
+		int32_t sum = 1 << (PLM_AUDIO_SYNTH16_SHIFT - 1);
+#define PLM_TAP(n) \
+		sum += (int32_t)dp[(n) * 64] * a[(n) * 128]; \
+		sum += (int32_t)dp[(n) * 64 + 32] * b[(n) * 128];
+		PLM_TAP(0) PLM_TAP(1) PLM_TAP(2) PLM_TAP(3)
+		PLM_TAP(4) PLM_TAP(5) PLM_TAP(6) PLM_TAP(7)
+#undef PLM_TAP
+		sum >>= PLM_AUDIO_SYNTH16_SHIFT;
+		*out = sum == (int16_t)sum ? (int16_t)sum : (int16_t)(sum < 0 ? -32768 : 32767);
+		out += step;
+		dp += decim;
+		a += decim;
+		b += decim;
+	}
+}
+#endif
+
 /* MintVID: decimated polyphase synthesis for plm_audio_set_decim()'s Fast
  * mode. Each output lane i above is a self-contained FIR sum over history
  * at that fixed lane offset - the two loops only ever address d/v at "+i",
@@ -4641,12 +4713,13 @@ void plm_audio_decode_frame(plm_audio_t *self) {
 					 * value on every CPU tier: no separate "decim==1" path
 					 * to keep in sync with this one. 68030/040 (MR_M68K_ASM,
 					 * !MR_CPU_68060) uses the hand-tuned 040-class kernels;
-					 * 68060 uses the narrow C transform and its own window
-					 * kernel. Other builds use the portable C. */
-					#if defined(MR_M68K_ASM) && defined(MR_CPU_68060)
+					 * 68060 uses the narrow C transform and the 16-bit
+					 * window. Other builds use the portable C. */
+					#if defined(PLM_AUDIO_USE_SYNTH16)
                     plm_audio_idct36(self->sample[ch], p, self->V[ch], self->v_pos);
                     PLM_MP2_PROFILE_MARK(MP2_WINDOW);
-                    plm_audio_synth_window_m68k_060(self->D, self->V[ch], self->v_pos, self->U, self->decim);
+                    plm_audio_synth16_history(self->H[ch] + self->v_pos,
+                                              self->V[ch] + self->v_pos, 64);
 #elif defined(MR_M68K_ASM)
                     plm_audio_idct36_m68k(self->sample[ch], p, self->V[ch], self->v_pos);
                     PLM_MP2_PROFILE_MARK(MP2_WINDOW);
@@ -4658,6 +4731,19 @@ void plm_audio_decode_frame(plm_audio_t *self) {
 #endif
 					PLM_MP2_PROFILE_MARK(MP2_PCM);
 
+#if defined(PLM_AUDIO_USE_SYNTH16)
+					/* Filters, scales and clamps straight to PCM. */
+					#ifdef PLM_AUDIO_SEPARATE_CHANNELS
+					plm_audio_synth16(self->D16, self->H[ch], self->v_pos,
+					                  (ch == 0 ? self->samples.left : self->samples.right) + out_pos,
+					                  1, self->decim);
+					#else
+					plm_audio_synth16(self->D16, self->H[ch], self->v_pos,
+					                  self->samples.interleaved +
+					                  (self->mono ? out_pos : (out_pos << 1) + ch),
+					                  self->mono ? 1 : 2, self->decim);
+					#endif
+#else
 					// Output samples: the leading `lanes` entries of self->U.
 					#ifdef PLM_AUDIO_SEPARATE_CHANNELS
 						int16_t *out_channel = ch == 0
@@ -4691,6 +4777,7 @@ void plm_audio_decode_frame(plm_audio_t *self) {
                         #endif
 						}
 					#endif
+#endif
 					PLM_MP2_PROFILE_MARK(MP2_READ);
 				} // End of synthesis channel loop
 				out_pos += lanes;
@@ -4709,6 +4796,25 @@ const plm_quantizer_spec_t *plm_audio_read_allocation(plm_audio_t *self, int sb,
 	return qtab ? (&PLM_AUDIO_QUANT_TAB[qtab - 1]) : 0;
 }
 
+/* plm_buffer_read() for the sample loop: up to 16 bits from one load instead
+ * of a loop over bytes. Falls back within four bytes of the buffer's end. */
+static int plm_audio_read_bits(plm_buffer_t *b, int count) {
+	size_t at = b->bit_index >> 3;
+	uint32_t word;
+	if (at + 4 > b->length) {
+		return plm_buffer_read(b, count);
+	}
+#if defined(__m68k__)
+	word = *(const uint32_t *)(const void *)(b->bytes + at);  /* 68020+ */
+#else
+	word = (uint32_t)b->bytes[at] << 24 | (uint32_t)b->bytes[at + 1] << 16 |
+	       (uint32_t)b->bytes[at + 2] << 8 | b->bytes[at + 3];
+#endif
+	word = word << (b->bit_index & 7) >> (32 - count);
+	b->bit_index += count;
+	return (int)word;
+}
+
 void plm_audio_read_samples(plm_audio_t *self, int ch, int sb, int part) {
 	const plm_quantizer_spec_t *q = self->allocation[ch][sb];
 	int sf = self->scale_factor[ch][sb][part];
@@ -4721,21 +4827,14 @@ void plm_audio_read_samples(plm_audio_t *self, int ch, int sb, int part) {
 		return;
 	}
 
-	// Resolve scalefactor
-	if (sf == 63) {
-		sf = 0;
-	}
-	else {
-		int shift = (sf / 3) | 0;
-		sf = (PLM_AUDIO_SCALEFACTOR_BASE[sf % 3] + ((1 << shift) >> 1)) >> shift;
-	}
+	sf = self->scale_table[sf];
 
 	// Decode samples
 	int adj = q->levels;
 	if (q->group_recip) {
 		// Decode grouped samples
 		int first, second;
-		val = plm_buffer_read(self->buffer, q->bits);
+		val = plm_audio_read_bits(self->buffer, q->bits);
 		first = (val * q->group_recip) >> 13;
 		second = (first * q->group_recip) >> 13;
 		sample[0] = val - first * adj;
@@ -4744,9 +4843,9 @@ void plm_audio_read_samples(plm_audio_t *self, int ch, int sb, int part) {
 	}
 	else {
 		// Decode direct samples
-		sample[0] = plm_buffer_read(self->buffer, q->bits);
-		sample[1] = plm_buffer_read(self->buffer, q->bits);
-		sample[2] = plm_buffer_read(self->buffer, q->bits);
+		sample[0] = plm_audio_read_bits(self->buffer, q->bits);
+		sample[1] = plm_audio_read_bits(self->buffer, q->bits);
+		sample[2] = plm_audio_read_bits(self->buffer, q->bits);
 	}
 
 	// Postmultiply samples
