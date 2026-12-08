@@ -45,6 +45,7 @@ check() {
 check "$corpus/h264-live.mp4" 200
 check "$corpus/h264-live.ts" 200
 check "$corpus/h264-twitch-layout.ts" 200
+check "$corpus/h264-fragmented.mp4" 200
 check "$base/media/h264-live.ts" 200
 check "$base/media/hls/media.m3u8" 200
 check "$base/live/playlist.m3u8" 200
@@ -59,3 +60,8 @@ for change in size settings; do
     echo "$change change: decoded $frames of 150 frames"
     if [ "$frames" -lt 140 ]; then exit 1; fi
 done
+timeout 40 "$decoder" "$base/media/fmp4/media.m3u8" > "$tmp/decoder.log" 2>&1
+if grep -i 'decode error' "$tmp/decoder.log"; then exit 1; fi
+frames=$(sed -n 's/^decoded \([0-9]*\) frames$/\1/p' "$tmp/decoder.log")
+echo "fragmented MP4 over HLS: decoded $frames of 200 frames"
+if [ "$frames" -lt 195 ]; then exit 1; fi

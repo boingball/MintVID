@@ -92,3 +92,11 @@ Changes:
 None of these has run on the physical machine yet. Run the three `--benchmark` clips above again for a direct comparison.
 
 The publisher copies the source again for each compiler it tries. Publish from `~/dev/builds/MintVID-publish`, not from the folder being edited. Builds 1821 and 2029 picked up uncommitted work that way: 1821 also has the YouTube retry, 2029 also shows the first picture early.
+
+## Fragmented MP4 over HLS (8 December 2026, late)
+
+Twitch sends some channels, such as `atari`, as fragmented MP4 with an `EXT-X-MAP` header. `core/mr_fmp4.c` reads them and delivers Annex-B and ADTS packets like the transport stream demuxer, so ad switches use the same decoder recovery. `mr_hls.c` queues each new header before its segments.
+
+Host: a recorded ad and stream gave 1624 of 1628 pictures, the missing four at the switch, and the 720 pictures after it match FFmpeg. 500 damaged files ran without memory errors. Emulated 68060: the recording played through the switch with no starvations, and the live channel played over Roadshow/AmiSSL. H.264 only. Byte-range headers are refused. A file whose first moov already has samples still plays only that part. The physical test is pending.
+
+A Codex test process from the morning, `mr_decode .../mbaff.mp4` (PID 177515), was still using a full core after 14 hours. Emulator timings taken on this day ran beside it.

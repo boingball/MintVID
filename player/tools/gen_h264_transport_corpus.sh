@@ -57,5 +57,21 @@ first.ts
 second.ts
 #EXT-X-ENDLIST
 PLAYLIST
+# Fragmented MP4 over HLS with a new header halfway, as Twitch sends some
+# channels, and a file whose fragments hold seconds of reordered video.
+mkdir -p fmp4
+for part in 256x144:a 284x160:b; do
+    encode -f lavfi -i "testsrc2=s=${part%:*}:r=25:d=4" -f lavfi -i 'sine=600:r=48000:d=4' \
+        -c:v libx264 -threads:v 1 -profile:v main -pix_fmt yuv420p -x264-params 'bframes=0:keyint=50' \
+        -c:a aac -ac 2 -f hls -hls_time 2 -hls_list_size 0 -hls_segment_type fmp4 \
+        -hls_fmp4_init_filename "${part#*:}-init.mp4" -hls_segment_filename "fmp4/${part#*:}%d.m4s" \
+        "fmp4/${part#*:}.m3u8"
+done
+{
+    sed '/ENDLIST/d' fmp4/a.m3u8
+    echo '#EXT-X-DISCONTINUITY'
+    sed -n '/EXT-X-MAP/,$p' fmp4/b.m3u8
+} > fmp4/media.m3u8
+encode -i h264-live.mp4 -map 0 -c copy -movflags +frag_keyframe+empty_moov+default_base_moof h264-fragmented.mp4
 ffmpeg -version | sed -n '1p' > FFmpeg-version.txt
 sha256sum h264-live.mp4 h264-live.ts h264-twitch-layout.ts h264-size-change.ts h264-settings-change.ts hls/* discontinuity/* > SHA256SUMS
