@@ -21,6 +21,10 @@ timed_clip() {
 
 timed_clip 12 sync.mpg
 timed_clip "$long_seconds" endurance.mpg
+encode -f lavfi -i 'anoisesrc=duration=3:sample_rate=22050:amplitude=0.4:seed=6830' \
+    -ac 1 -c:a mp2 -b:a 48k low.mp2
+encode -f lavfi -i 'anoisesrc=duration=3:sample_rate=44100:amplitude=0.4:seed=6830' \
+    -ac 2 -c:a mp2 -b:a 192k stereo.mp2
 # A second flash/tone clip avoids reordering and compressed audio, so a
 # sync test can separate playback-clock behaviour from MPEG decoding.
 pcm_clip() {
@@ -85,4 +89,4 @@ printf 'invalid MintVID test payload\n' > corrupt.avi
 ffmpeg -version | sed -n '1p' > FFmpeg-version.txt
 sha256sum sync.mpg sync-pcm.avi endurance.mpg endurance-pcm.avi motion.ts \
     seek-vbr.mkv h264-reference-b.mkv chapters-tracks.mkv cycles.avi \
-    audio-tail.avi pulses.srt truncated.mkv corrupt.avi > SHA256SUMS
+    audio-tail.avi pulses.srt truncated.mkv corrupt.avi low.mp2 stereo.mp2 > SHA256SUMS
