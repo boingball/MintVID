@@ -22,7 +22,7 @@
 #   2. core/mr_mpeg1.c built with the real production flags
 #      (-DMR_M68K_ASM=1 -mcpu=68060) - but only the specific functions the
 #      MP2 hot path actually reaches (plm_audio_decode_frame,
-#      plm_decode_audio, plm_audio_decode, mr_mpeg1_audio), not the whole
+#      plm_audio_idct36, plm_decode_audio, plm_audio_decode, mr_mpeg1_audio), not the whole
 #      translation unit. mr_mpeg1.c carries the *entire* pl_mpeg.h
 #      implementation (PL_MPEG_IMPLEMENTATION), including video/seek/HTTP
 #      code this player never calls and was never claimed trap-free on
@@ -228,7 +228,7 @@ python3 tests/scan_m68060_forbidden.py "$BUILD/idct36_060.o" "$BUILD/synth_060.o
 
 echo "== scanning the MP2 hot path inside mr_mpeg1.c (scoped functions only) =="
 python3 tests/scan_m68060_forbidden.py --symbols \
-    plm_audio_decode_frame,plm_decode_audio,plm_audio_decode,mr_mpeg1_audio \
+    plm_audio_decode_frame,plm_audio_idct36,plm_decode_audio,plm_audio_decode,mr_mpeg1_audio \
     "$BUILD/mr_mpeg1_060.o"
 
 echo "== scanning H.264 (vendor/libavc_port, whole objects) =="

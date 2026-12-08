@@ -13,6 +13,7 @@
 
 typedef struct mr_audio_decoder mr_audio_decoder;
 
+/* The callback borrows pcm for the duration of this call. */
 typedef void (*mr_audio_pcm_sink)(void *user, const int16_t *pcm,
                                   unsigned frames, unsigned channels);
 

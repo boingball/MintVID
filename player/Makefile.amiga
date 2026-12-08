@@ -433,13 +433,12 @@ KALMS_OBJ = $(KALMS_1X1_OBJ) $(KALMS_2X2_OBJ) $(KALMS_HAM6_OBJ) $(KALMS_BM8_OBJ)
 SYNTH_OBJ = build/plm_audio_synth_window_m68k.o
 IDCT_OBJ = build/plm_audio_idct36_m68k.o
 SCALE_OBJ = build/plm_audio_scale_clamp_m68k.o
-# Dedicated 68060 kernels (see each .S file's own header) - dead code on
-# CPU=68030/68040 builds (pl_mpeg.h's dispatch never calls them there), but
-# linked unconditionally same as SYNTH_OBJ/IDCT_OBJ already are on CPU=68060
-# builds, where the reverse is true.
 SYNTH_060_OBJ = build/plm_audio_synth_window_m68k_060.o
-IDCT_060_OBJ = build/plm_audio_idct36_m68k_060.o
-MP2_ASM_OBJ = $(SYNTH_OBJ) $(IDCT_OBJ) $(SCALE_OBJ) $(SYNTH_060_OBJ) $(IDCT_060_OBJ)
+ifeq ($(CPU),68060)
+MP2_ASM_OBJ = $(SYNTH_060_OBJ) $(SCALE_OBJ)
+else
+MP2_ASM_OBJ = $(SYNTH_OBJ) $(IDCT_OBJ) $(SCALE_OBJ)
+endif
 VERSION_HEADER = amiga/mintvid_version.h
 KALMS_VASM ?= $(firstword \
     $(wildcard $(dir $(AMIGA_GCC))vasmm68k_mot) \
@@ -668,6 +667,12 @@ endif
 kalms_c2p_check: check-cc check-kalms $(KALMS_CHECK) $(KALMS_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(KALMS_CHECK) $(KALMS_OBJ) $(LDFLAGS)
 
+bench_mp2: check-cc tools/bench_mp2.c core/pl_mpeg.h $(MP2_ASM_OBJ) \
+           core/mr_mpeg1_blockset_m68k.S core/mr_mpeg1_idct_m68k.S
+	$(CC) $(CFLAGS) $(if $(filter 1,$(MP2_PROFILE)),-DMP2_PROFILE) -o $@ \
+	    tools/bench_mp2.c $(MP2_ASM_OBJ) core/mr_mpeg1_blockset_m68k.S \
+	    core/mr_mpeg1_idct_m68k.S -noixemul -lgcc
+
 ifeq ($(TOOLCHAIN),vbcc)
 # Requires VBCC + vc.config target 'aos68k'. Override CC=... if not on PATH.
 CC      ?= vc
@@ -810,9 +815,5 @@ $(SCALE_OBJ): core/plm_audio_scale_clamp_m68k.S
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(SYNTH_060_OBJ): core/plm_audio_synth_window_m68k_060.S
-	mkdir -p build
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(IDCT_060_OBJ): core/plm_audio_idct36_m68k_060.S
 	mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@
