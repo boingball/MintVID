@@ -2,9 +2,8 @@
 
 The preserved baseline is `MintVID/Testing/1.5.0_261208-0033-test`
 at `1a914c62`. The phase-2 development checkpoint is `5bd440d`.
-The Factory results for this phase are in
-`local Factory results`. The baseline
-archive and player SHA-256 values are in `baseline/published.sha256`.
+The Factory results record SHA-256 values for the baseline archive and
+player executables in `baseline/published.sha256`.
 
 ## Testing publication
 
@@ -98,6 +97,31 @@ progressive H.264 coverage. The logs and synthetic clip are in
 `candidate/mbaff/`. The next H.264 debugging pass should inspect
 shared display-buffer ownership and make buffer exhaustion return
 control to the player.
+
+## Phase 4 follow-up
+
+The libavc port now returns its existing buffer-exhaustion error when
+the synchronous decode call has no free shared display buffer. The
+decoder yields control without evicting a reference. The host
+reproducer reports a decode error and exits, and the progressive
+24-picture reference and adaptive reference-B checks still pass.
+Correct decoding of the MBAFF fixture remains open.
+
+On the Factory 68030 profile in Quality mode, the Phase 3 package
+timed out at the 55-second limit. The Phase 4 020 binary reported
+decode errors, drained seven pictures and shut down in 6.1 seconds
+of harness-measured program time. This verifies recovery of player
+control on that profile.
+
+The corpus generator now includes the reproducer as `h264-mbaff.mp4`.
+Run the host check with a time bound to catch a recurrence of the stall.
+
+```sh
+LONG_SECONDS=5 sh player/tools/gen_smooth_corpus.sh /tmp/mintvid-phase4
+make -C player mr_decode mr_h264_smoosh_check
+timeout 10 player/mr_decode /tmp/mintvid-phase4/h264-mbaff.mp4
+(cd player && ./mr_h264_smoosh_check /tmp/mintvid-phase4/h264-reference-b.mkv)
+```
 
 ## Presentation and subtitles
 

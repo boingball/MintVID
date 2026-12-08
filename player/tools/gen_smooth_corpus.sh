@@ -60,6 +60,11 @@ encode -f lavfi -i 'testsrc2=s=160x120:r=16' -f lavfi \
     -threads:v 1 -profile:v high -pix_fmt yuv420p -crf 25 \
     -x264-params 'bframes=3:b-adapt=0:b-pyramid=strict:scenecut=0:keyint=32:min-keyint=32:slices=2' \
     -c:a aac -b:a 32k h264-reference-b.mkv
+# Interlaced sample that exhausted libavc's shared display buffers.
+encode -f lavfi -i 'testsrc2=s=160x128:r=25:d=2' -t 2 -threads:v 1 \
+    -flags +ilme+ildct -c:v libx264 \
+    -x264-params 'interlaced=1:tff=1:bframes=3:b-pyramid=strict:ref=4:keyint=25' \
+    -an h264-mbaff.mp4
 cat >chapters.ffmeta <<'CHAPTERS'
 ;FFMETADATA1
 [CHAPTER]
@@ -88,5 +93,5 @@ head -c "$((size / 2))" seek-vbr.mkv > truncated.mkv
 printf 'invalid MintVID test payload\n' > corrupt.avi
 ffmpeg -version | sed -n '1p' > FFmpeg-version.txt
 sha256sum sync.mpg sync-pcm.avi endurance.mpg endurance-pcm.avi motion.ts \
-    seek-vbr.mkv h264-reference-b.mkv chapters-tracks.mkv cycles.avi \
+    seek-vbr.mkv h264-reference-b.mkv h264-mbaff.mp4 chapters-tracks.mkv cycles.avi \
     audio-tail.avi pulses.srt truncated.mkv corrupt.avi low.mp2 stereo.mp2 > SHA256SUMS

@@ -1,12 +1,10 @@
 # Smooth Operator phase 2
 
 The preserved reference is `MintVID/Testing/1.5.0_261207-1905-test`
-on the Builds share, source `430e552d`. The Factory results directory is
-`local Factory results`.
-It contains the baseline archive and checksums under `pristine`, generated
-media under `media`, and the per-run baseline and candidate JSON. The source
-work is on `codex/smooth-operator-phase2`. The NAS Testing publisher uses a
-separate local checkout.
+on the Builds share, source `430e552d`. The Factory run kept the baseline
+archive and checksums under `pristine`, generated media under `media`,
+and a JSON report for each baseline and candidate run. The Testing publisher
+used a separate checkout.
 
 The first phase-2 package is `MintVID/Testing/1.5.0_261207-2359-test`
 at `5224bb3c`. The publisher passed 020 with Fast RAM, the 030 Workbench
