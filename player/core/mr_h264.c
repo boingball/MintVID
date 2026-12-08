@@ -87,7 +87,7 @@ typedef struct {
     int       speed_set;
     int       dynamic_skip;
     int       await_sync;               /* drop pictures until a keyframe   */
-    /* In-band parameter sets that changed the picture size, as an avcC
+    /* In-band parameter sets that replaced the original ones, as an avcC
      * record, or NULL while dec->config still applies. */
     uint8_t  *config;
     uint32_t  config_len;
@@ -1051,7 +1051,7 @@ static mr_status h264_open(mr_decoder *dec)
  * frozen with the audio running:
  * - after damaged input libavc can run out of picture buffers, and then
  *   refuses every later picture without reading it;
- * - the picture size changes, as when a Twitch ad ends. config is then the
+ * - the sequence parameters change, as when a Twitch ad ends. config is then the
  *   new avcC record, whose ownership passes here. NULL keeps the current one. */
 static mr_status h264_recover(mr_decoder *dec, uint8_t *config,
                               uint32_t config_len)
@@ -1104,17 +1104,26 @@ static mr_status h264_recover(mr_decoder *dec, uint8_t *config,
     return MR_OK;
 }
 
-/* If an Annex-B picture starts with parameter sets for another picture size,
- * return them as a new avcC record. Looks no further than the first slice. */
-static uint8_t *h264_new_size_config(const h264_state *s, const uint8_t *data,
-                                     uint32_t len, uint32_t *config_len)
+/* If an Annex-B picture starts with a different SPS, return it and its PPS as
+ * a new avcC record. An ad and the stream after it can have the same size but
+ * different reference and picture-order settings, which libavc does not
+ * survive either. Looks no further than the first slice. */
+static uint8_t *h264_changed_config(const mr_decoder *dec, const uint8_t *data,
+                                    uint32_t len, uint32_t *config_len)
 {
+    const h264_state *s = (const h264_state *)dec->priv;
+    const uint8_t *current;
+    uint32_t current_len;
     const uint8_t *set[2] = { NULL, NULL };
     uint32_t size[2] = { 0, 0 }, i, start = 0;
     int kind = -1;                       /* 0 SPS, 1 PPS, -1 anything else   */
     mr_h264_sps sps;
     uint8_t *cfg, *p;
-    if (!s->src_width) return NULL;
+    if (mr_avcc_first_sps(s->config ? s->config : dec->config,
+                          s->config ? s->config_len : dec->config_len,
+                          &current, &current_len) != MR_OK)
+        return NULL;
+    while (current_len && !current[current_len - 1]) --current_len;
     for (i = 0; i + 3 < len; ++i) {
         unsigned type;
         if (data[i] || data[i + 1] || data[i + 2] != 1) continue;
@@ -1132,9 +1141,9 @@ static uint8_t *h264_new_size_config(const h264_state *s, const uint8_t *data,
     }
     if (!set[0] || !set[1] || size[0] < 4 || size[0] > 0xffff ||
         !size[1] || size[1] > 0xffff ||
+        (size[0] == current_len && !memcmp(set[0], current, current_len)) ||
         mr_h264_sps_parse(set[0], size[0], &sps) != MR_OK ||
-        !sps.width || !sps.height ||
-        (sps.width == s->src_width && sps.height == s->src_height))
+        !sps.width || !sps.height)
         return NULL;
     *config_len = 11 + size[0] + size[1];
     cfg = p = (uint8_t *)malloc(*config_len);
@@ -1164,6 +1173,7 @@ static mr_status h264_decode(mr_decoder *dec,
     mr_status decode_failure = MR_OK;
     int output_captured = 0;
     int intentional_skip = 0;
+    int picture_decoded = 0;
     clock_t input_mark;
     clock_t au_mark;
 
@@ -1173,7 +1183,7 @@ static mr_status h264_decode(mr_decoder *dec,
     if (release_held_display_buffer(s) != IV_SUCCESS) return MR_ERR;
     if (s->input_annexb) {
         uint32_t config_len;
-        uint8_t *config = h264_new_size_config(s, data, len, &config_len);
+        uint8_t *config = h264_changed_config(dec, data, len, &config_len);
         if (config) {
             st = h264_recover(dec, config, config_len);
             if (st != MR_OK) return st;
@@ -1378,6 +1388,14 @@ static mr_status h264_decode(mr_decoder *dec,
                     continue;
                 }
 
+                /* Constant-bitrate streams pad each picture with filler data,
+                 * which libavc can reject in a call of its own after it has
+                 * decoded the picture. Keep the picture. */
+                if (picture_decoded && used &&
+                    !sub_out.s_ivd_video_decode_op_t.u4_frame_decoded_flag &&
+                    (error & IVD_ERROR_MASK) != IVD_MEM_ALLOC_FAILED)
+                    break;
+
                 ret = r;
                 /* Hardware caught 0x0000402b at 1080p: fatal plus
                  * IVD_MEM_ALLOC_FAILED. Preserve that distinction so mrplay can
@@ -1392,6 +1410,8 @@ static mr_status h264_decode(mr_decoder *dec,
                     decode_failure = MR_EFORMAT;
                 break;
             }
+            if (sub_out.s_ivd_video_decode_op_t.u4_frame_decoded_flag)
+                picture_decoded = 1;
             if (!used || used > annexb_len - off)
                 break;
 

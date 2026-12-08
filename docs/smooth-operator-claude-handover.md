@@ -51,3 +51,15 @@ Still open: physical acceptance. These Twitch samples have few or no disposable 
 ### YouTube wait
 
 Darren's URL (`X4fmWAIv7FE`) stalled, then played on another click. About half of the ANDROID player replies for it say `OK` but contain no muxed format, at random, and the other clients refuse it. The resolver now asks up to six times while the reply is `OK` without media. Host: 12 of 12 opened (3 of 8 before). Emulated 68060 over Roadshow/AmiSSL: played after two empty replies. Both YouTube windows now also read the player's final status from `T:`, so a failure is shown after its port closes. That window change is compiled but not exercised. The 1.8 MB watch page is still fetched first and is a large part of the startup time on a 68060. A network stall on the physical machine has not been ruled out.
+
+### Physical result and follow-up (8 December 2026, night)
+
+Darren ran `1.5.0_261208-1852-test` on the A1200/68060 at 50 MHz. Live Twitch played with perfect audio, at about one picture every two seconds in one mode. Open: an occasional solid green picture, also at the start, and block damage in Fast and Adaptive, on AGA and HAM8.
+
+Not reproduced yet. The 68k assembly matched the C decoder exactly on Twitch captures in Fast, Turbo and Turbo+ (Quality differs slightly, by at most 31 per RGB sample). A recorded Turbo+ run on the 68060 emulator across an ad switch was clean. Three nearby faults were found and fixed:
+
+- A packet whose counter equals the last one was always dropped as a duplicate. After a jump between segments that could be the start of a keyframe, and wrong pictures followed. The payload must now match too. This came from `5bfaf19`.
+- An ad and the stream after it can have the same size but a different SPS. Every later picture failed. Any SPS change now reopens libavc.
+- libavc can reject filler data after decoding a picture, and the good picture was discarded.
+
+`run_m68k_check.sh` lacked `mr_twitch.c`, so its decoder could not link. The list is fixed, but the full script has not been rerun. If the damage remains, capture a `--live-diag` log and note whether an ad had just ended.

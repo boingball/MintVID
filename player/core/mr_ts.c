@@ -829,6 +829,16 @@ static size_t pes_split(mr_ts_pes *p)
     return 0;
 }
 
+/* A repeated TS packet carries the same payload. After a jump between live
+ * segments an unrelated packet can also have the last counter value, and it
+ * may hold the start of a keyframe. The last payload ends the PES buffer. */
+static int repeats_last_payload(const mr_ts_pes *p, const uint8_t *data,
+                                size_t len)
+{
+    size_t n = len < p->len ? len : p->len;
+    return !memcmp(p->data + p->len - n, data + len - n, n);
+}
+
 static mr_status emit_pes(mr_ts *t, mr_ts_pes *p, int video, mr_packet *pkt)
 {
     mr_status st;
@@ -942,7 +952,7 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
         if (t->timing_enabled) handling_mark = clock();
         cc = header[3] & 15;
         if (a->have_cc) {
-            if (cc == a->last_cc) {
+            if (cc == a->last_cc && repeats_last_payload(a, p, n)) {
                 t->cursor += (size_t)t->packet_size;
                 continue;
             }

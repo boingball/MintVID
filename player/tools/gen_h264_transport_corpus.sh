@@ -26,6 +26,15 @@ encode -f lavfi -i 'testsrc2=s=284x160:r=25:d=2' -c:v libx264 -threads:v 1 -prof
     -mpegts_flags +initial_discontinuity -f mpegts size-stream.ts
 cat size-ad.ts size-stream.ts size-ad.ts > h264-size-change.ts
 rm size-ad.ts size-stream.ts
+# The same size with other reference and reorder settings, then a constant
+# bitrate stream whose pictures end in filler data.
+encode -f lavfi -i 'testsrc2=s=284x160:r=25:d=2' -c:v libx264 -threads:v 1 -profile:v main \
+    -pix_fmt yuv420p -x264-params 'bframes=0:ref=1:keyint=25' -f mpegts set-a.ts
+encode -f lavfi -i 'testsrc2=s=284x160:r=25:d=2' -c:v libx264 -threads:v 1 -profile:v main \
+    -pix_fmt yuv420p -x264-params 'bframes=3:b-pyramid=normal:ref=4:keyint=25:nal-hrd=cbr:filler=1:bitrate=900:vbv-maxrate=900:vbv-bufsize=450' \
+    -output_ts_offset 2 -mpegts_flags +initial_discontinuity -f mpegts set-b.ts
+cat set-a.ts set-b.ts set-a.ts > h264-settings-change.ts
+rm set-a.ts set-b.ts
 python3 "$tools/h264_twitch_layout.py" h264-live.ts h264-twitch-layout.ts
 encode -i h264-live.mp4 -map 0 -c copy -f hls -hls_time 1.5 -hls_list_size 0 \
     -hls_flags independent_segments -hls_segment_filename 'hls/seg%02d.ts' hls/media.m3u8
@@ -49,4 +58,4 @@ second.ts
 #EXT-X-ENDLIST
 PLAYLIST
 ffmpeg -version | sed -n '1p' > FFmpeg-version.txt
-sha256sum h264-live.mp4 h264-live.ts h264-twitch-layout.ts h264-size-change.ts hls/* discontinuity/* > SHA256SUMS
+sha256sum h264-live.mp4 h264-live.ts h264-twitch-layout.ts h264-size-change.ts h264-settings-change.ts hls/* discontinuity/* > SHA256SUMS

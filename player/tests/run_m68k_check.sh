@@ -95,7 +95,7 @@ LIBDV_SRC="vendor/libdv/dv.c vendor/libdv/parse.c vendor/libdv/place.c \
       vendor/libdv/audio.c vendor/libdv/YV12.c vendor/libdv/YUY2.c"
 
 CORE="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
-      core/mr_youtube.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
+      core/mr_youtube.c core/mr_twitch.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
       core/mr_avi.c core/mr_mov.c core/mr_ts.c core/mr_ps.c \
       core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c core/mr_cinepak.c \
       core/mr_dither.c core/mr_dither_m68k.S core/mr_ham.c core/mr_ham_m68k.S core/mr_scale.c \
@@ -116,7 +116,7 @@ CORE="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
 # built this way already assembles/links fine: $MP2_ASM_060_SRC is proven
 # by the *_060_check builds above, which link it at -mcpu=68060 too).
 CORE_060="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
-      core/mr_youtube.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
+      core/mr_youtube.c core/mr_twitch.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
       core/mr_avi.c core/mr_mov.c core/mr_ts.c core/mr_ps.c \
       core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c core/mr_cinepak.c \
       core/mr_dither.c core/mr_dither_m68k.S core/mr_ham.c core/mr_ham_m68k.S core/mr_scale.c \

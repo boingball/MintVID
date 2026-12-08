@@ -50,13 +50,12 @@ check "$base/media/hls/media.m3u8" 200
 check "$base/live/playlist.m3u8" 200
 check "$base/jitter/drop/media/hls/media.m3u8" 200
 check "$base/media/discontinuity/media.m3u8" 400
-# Pictures held for reordering may be lost at a size change, but every part
-# must decode without errors.
-timeout 40 "$decoder" "$corpus/h264-size-change.ts" > "$tmp/decoder.log" 2>&1
-if grep -i 'decode error' "$tmp/decoder.log"; then exit 1; fi
-frames=$(sed -n 's/^decoded \([0-9]*\) frames$/\1/p' "$tmp/decoder.log")
-if [ "$frames" -lt 140 ]; then
-    echo "size change: decoded only $frames of 150 frames"
-    exit 1
-fi
-echo "size change: decoded $frames of 150 frames"
+# Pictures held for reordering may be lost at a change, but every part must
+# decode without errors.
+for change in size settings; do
+    timeout 40 "$decoder" "$corpus/h264-$change-change.ts" > "$tmp/decoder.log" 2>&1
+    if grep -i 'decode error' "$tmp/decoder.log"; then exit 1; fi
+    frames=$(sed -n 's/^decoded \([0-9]*\) frames$/\1/p' "$tmp/decoder.log")
+    echo "$change change: decoded $frames of 150 frames"
+    if [ "$frames" -lt 140 ]; then exit 1; fi
+done
