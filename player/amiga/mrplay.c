@@ -477,9 +477,12 @@ static uint64_t benchmark_seek_begin_us, benchmark_max_seek_us;
 static unsigned benchmark_completed_seeks;
 static int benchmark_video;
 static uint64_t benchmark_last_present_us, benchmark_present_gap_us;
+static uint64_t benchmark_first_pts_us, benchmark_last_pts_us;
+static unsigned long benchmark_timed_pictures;
 static uint64_t benchmark_subtitle_us, benchmark_subtitle_max_us;
 static unsigned long benchmark_subtitle_calls;
 static uint64_t benchmark_pcm_sink_us;
+static unsigned long benchmark_pcm_frames;
 static mr_srt *subtitles;
 
 static void close_subtitles(void)
@@ -495,6 +498,11 @@ static void player_first_frame_presented(amiga_display *disp, int64_t pts_us)
         if (benchmark_last_present_us && gap > benchmark_present_gap_us)
             benchmark_present_gap_us = gap;
         benchmark_last_present_us = shown;
+        if (pts_us >= 0) {
+            if (!benchmark_timed_pictures) benchmark_first_pts_us = (uint64_t)pts_us;
+            benchmark_last_pts_us = (uint64_t)pts_us;
+            benchmark_timed_pictures++;
+        }
     }
     if (subtitles && pts_us >= 0) {
         display_show_subtitle(disp, mr_srt_at(subtitles, (uint64_t)pts_us));
@@ -1664,7 +1672,10 @@ static void decoded_audio_sink(void *user, const int16_t *pcm,
     uint64_t start = benchmark_video ? monotonic_us() : 0;
     audio_write_s16((mr_audio *)user, (const short *)pcm, frames,
                     (int)channels);
-    if (benchmark_video) benchmark_pcm_sink_us += monotonic_us() - start;
+    if (benchmark_video) {
+        benchmark_pcm_sink_us += monotonic_us() - start;
+        benchmark_pcm_frames += frames;
+    }
 }
 
 #define H264_ADAPTIVE (-2)
@@ -5021,6 +5032,7 @@ int main(int argc, char **argv)
                     uint64_t decode_end;
                     uint64_t display_before_decode;
                     uint64_t packet_clock_us = mono_media_clock_us;
+                    int mpeg_video = codec == &mr_codec_mpeg2;
                     int adaptive_h264 = h264_speed == H264_ADAPTIVE &&
                         codec == &mr_codec_h264;
                     int drop_disposable = 0;
@@ -5127,8 +5139,12 @@ int main(int argc, char **argv)
                      * escalation to IVD_SKIP_PB would instead freeze the
                      * picture until the next keyframe - the exact thing
                      * Smoosh exists to avoid. */
-                    if (!throughput_mode && !smoosh_mode && !adaptive_h264 &&
-                        playback_started && pkt.has_pts) {
+                    /* A PES timestamp can describe a different picture from
+                     * the one libmpeg2 next returns. Keep MPEG deadline
+                     * dropping in the presentation queue, where both the
+                     * displayed PTS and a newer replacement are known. */
+                    if (!mpeg_video && !throughput_mode && !smoosh_mode &&
+                        !adaptive_h264 && playback_started && pkt.has_pts) {
                         int64_t adjusted_pkt_pts_us =
                             (int64_t)pkt.pts_us + container_pts_adjust_us;
                         int64_t pkt_late_us = (int64_t)packet_clock_us -
@@ -5190,7 +5206,7 @@ int main(int argc, char **argv)
                          * source that decodes faster than it presents still
                          * cannot grow the video queue without bound. */
                         int queue_full = qcount >= video_cap;
-                        int pts_late = !throughput_mode &&
+                        int pts_late = !mpeg_video && !throughput_mode &&
                             playback_started && pkt.has_pts &&
                             (int64_t)packet_clock_us -
                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
@@ -5284,7 +5300,7 @@ int main(int argc, char **argv)
                      * playback keeps up. Fixed Fast mode skipped every B,
                      * which on an IBBP VCD shows a third of the frames even
                      * on a CPU that could manage more. */
-                    if (mpeg2_speed == 2 && codec == &mr_codec_mpeg2) {
+                    if (mpeg2_speed == 2 && mpeg_video) {
                         int skip_b;
                         if (!playback_started)
                             mpeg2_auto_late = 0;
@@ -5953,6 +5969,12 @@ drain_decoded_output:
                presented_fps / 100, presented_fps % 100);
         printf("benchmark cadence: max-picture-gap=%lu us\n",
                (unsigned long)benchmark_present_gap_us);
+        if (benchmark_timed_pictures)
+            printf("benchmark timeline: first-video=%lu ms last-video=%lu ms "
+                   "timed-pictures=%lu\n",
+                   (unsigned long)(benchmark_first_pts_us / 1000),
+                   (unsigned long)(benchmark_last_pts_us / 1000),
+                   benchmark_timed_pictures);
         if (benchmark_subtitle_calls)
             printf("benchmark subtitles: calls=%lu total=%lu us max=%lu us\n",
                    benchmark_subtitle_calls, (unsigned long)benchmark_subtitle_us,
@@ -5964,8 +5986,10 @@ drain_decoded_output:
             printf("benchmark audio: hardware-starvations=%lu fifo-dropped-samples=%lu\n",
                    audio_diag.hardware_starvations, audio_diag.fifo_dropped_samples);
         if (benchmark_pcm_sink_us)
-            printf("benchmark PCM sink: total=%lu ms\n",
-                   (unsigned long)(benchmark_pcm_sink_us / 1000));
+            printf("benchmark PCM sink: total=%lu ms frames=%lu played=%lu ms\n",
+                   (unsigned long)(benchmark_pcm_sink_us / 1000),
+                   benchmark_pcm_frames,
+                   (unsigned long)(audio_elapsed_us(audio) / 1000));
         if (benchmark_completed_seeks || benchmark_seek_begin_us)
             printf("benchmark seek: completed=%u max-to-picture=%lu ms pending=%u\n",
                    benchmark_completed_seeks,
