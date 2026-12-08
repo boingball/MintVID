@@ -62,6 +62,8 @@
                            MR_HTTP_REFERER_MAX + 1536)
 #define HTTP_DEFAULT_USER_AGENT "MintVID/0.1 AmigaOS"
 #define HTTP_CHUNK_LINE_MAX 128
+#define HTTP_PRELOAD_LIMIT (512UL * 1024)
+#define HTTP_PRELOAD_RESUMES 32
 /* Read-ahead / rewind window. Presentation-order delivery makes streaming
  * alternate reads between a file's video-chunk and audio-chunk regions, and the
  * proactive drain below keeps this window filled forward so playback runs from
@@ -2178,12 +2180,45 @@ static void http_close(void *opaque)
     mr_free(h);
 }
 
+/* The existing cache can hold the whole small object. Use the ordinary
+ * Range setup and retry only if the previous response made progress. If
+ * preloading runs out of retries, playback can still use the cached prefix. */
+static int http_preload_small(http_source *h)
+{
+    size_t total = h->total_len, response_start = 0;
+    unsigned resumes = 0;
+    if (!total || total > HTTP_PRELOAD_LIMIT || total > h->cache_cap ||
+        h->streaming || !h->response_left_known) return 0;
+
+    while (h->cache_len < total) {
+        int n = copy_response_bytes(h, h->cache + h->cache_len,
+                                    total - h->cache_len);
+        if (h->interrupted) return -1;
+        if (n > 0) {
+            h->cache_len += (size_t)n;
+            continue;
+        }
+        if (h->cache_len == response_start || resumes == HTTP_PRELOAD_RESUMES)
+            return 0;
+        response_start = h->cache_len;
+        ++resumes;
+        if (!begin_response(h, response_start)) return h->interrupted ? -1 : 0;
+        if (h->total_len != total) {
+            mr_source_set_error("HTTP source changed length during preload");
+            return -1;
+        }
+    }
+    close_connection(h, 1);
+    return 1;
+}
+
 mr_source *mr_http_source_open_ex(const char *url,
                                   const mr_http_options *options)
 {
     http_source *h;
     mr_source *source;
     size_t n, actual_cache;
+    int preloaded = 0;
     if (!url || !*url || strlen(url) >= HTTP_URL_MAX) {
         mr_source_set_error("HTTP URL is empty or too long");
         return NULL;
@@ -2239,11 +2274,16 @@ mr_source *mr_http_source_open_ex(const char *url,
         http_close(h);
         return NULL;
     }
+    if (options && options->preload_small) {
+        preloaded = http_preload_small(h);
+        if (preloaded < 0) { http_close(h); return NULL; }
+    }
     actual_cache = h->cache_cap;
     source = mr_source_create(h,
                               h->streaming ? MR_SOURCE_LEN_UNKNOWN : h->total_len,
                               http_read_at, http_close, h->url);
     mr_source_set_buffer_capacity(source, actual_cache);
+    if (preloaded) mr_source_set_memory_cached(source, 1);
     mr_source_mark_network(source);
     return source;
 }

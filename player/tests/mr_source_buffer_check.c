@@ -19,6 +19,29 @@ int main(int argc, char **argv)
     mr_source *source;
     FILE *file;
 
+    if (argc == 3) {
+        unsigned char local[4096], remote[4096];
+        size_t offset = 0, count;
+
+        assert(mr_http_options_init(&options, NULL, NULL));
+        options.preload_small = 1;
+        source = mr_source_open_ex(argv[1], &options);
+        assert(source && mr_source_is_memory_cached(source));
+        file = fopen(argv[2], "rb");
+        assert(file);
+        while ((count = fread(local, 1, sizeof local, file)) != 0) {
+            assert(mr_source_read_at(source, offset, remote, count));
+            assert(!memcmp(local, remote, count));
+            offset += count;
+        }
+        assert(feof(file) && !ferror(file));
+        assert(offset == mr_source_length(source));
+        fclose(file);
+        mr_source_close(source);
+        puts("progressive HTTP preload matches the local file");
+        return 0;
+    }
+
     if (argc == 2) {
         assert(mr_http_options_init(&options, NULL, NULL));
         options.source_buffer_bytes = 8u * 1024u * 1024u;

@@ -447,6 +447,11 @@ buffer the compressed input. What the buffer does depends on the source:
 | Direct/progressive HTTP (including YouTube 360p MP4) | Rewind/read-ahead cache that also soaks up data already waiting on the socket while the CPU decodes. |
 | HLS (IPTV, YouTube HLS) | Bounds a queue of downloaded segments: up to eight ahead for recorded streams, three for live streams. |
 
+`--net-preload` caches direct HTTP or HTTPS files up to 512 KiB before
+playback when the file length is known. This trades startup time for playback
+without network reads. Larger files and incomplete preloads use ordinary
+progressive playback.
+
 `auto` picks 16, 8 or 4 MB from the largest free Fast RAM block while leaving
 24 MB free for the decoder, display, TLS, audio and frame queue; it never goes
 above 16 MB. 32 and 64 MB are explicit choices for machines with plenty of

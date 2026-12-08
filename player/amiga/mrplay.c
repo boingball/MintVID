@@ -2516,6 +2516,7 @@ int main(int argc, char **argv)
     int hls_low = 0;
     unsigned hls_max_width = 0, hls_max_height = 0, hls_max_fps = 0;
     int net_queue = 0;  /* 0 = built-in default (network depth 1)             */
+    int net_preload = 0;
     int live_resync = 0;  /* --live-resync: catch up after a big stall, and
                            * reconnect a live stream that drops out            */
     /* --live-diag: cheap, always-informative state prints (segment requested/
@@ -2680,7 +2681,7 @@ int main(int argc, char **argv)
                "[--loop] "
                "[--wpa|--c2p|--riva-c2p|--kalms-c2p|--direct-c2p] "
                "[--cd32] [--fullscreen] [--hls-low] [--net-queue=N] [--live-resync] "
-               "[--fast-buffer=auto|off|4|8|16|32|64] "
+               "[--fast-buffer=auto|off|4|8|16|32|64] [--net-preload] "
                "[--h264-speed=auto|adaptive|quality|balanced|fast|turbo|turbo+|smoosh] "
                "[--skip-trigger=200..2000] [--rtg-half] "
                "[--dv-speed=quality|fast] "
@@ -2865,6 +2866,7 @@ int main(int argc, char **argv)
             /* Software decoding only: hide the hardware decoders. */
             else if (!strcmp(argv[i], "--no-videocore"))
                 mr_codec_set_hw_enabled(0);
+            else if (!strcmp(argv[i], "--net-preload")) net_preload = 1;
             else if (!strcmp(argv[i], "--audio-mono")) audio_mono = 1;
             else if (!strcmp(argv[i], "--audio-stereo")) audio_mono = 0;
             else if (!strncmp(argv[i], "--fast-buffer=", 14)) {
@@ -2919,8 +2921,10 @@ int main(int argc, char **argv)
     http_options.hls_max_fps = hls_max_fps;
     fast_buffer_bytes = requested_fast_buffer(fast_buffer, &free_fast_before);
     http_options.source_buffer_bytes = fast_buffer_bytes;
+    http_options.preload_small = net_preload && !mr_source_is_hls(media_path);
     have_http_options = user_agent || referer || hls_low || hls_max_width ||
-                        hls_max_height || hls_max_fps || fast_buffer_bytes;
+                        hls_max_height || hls_max_fps || fast_buffer_bytes ||
+                        http_options.preload_small;
     /* Start the background fetch worker before any network call this session
      * might make (including YouTube URL resolution just below) so it is
      * always the first task to open bsdsocket/AmiSSL state, never a second
@@ -3104,6 +3108,10 @@ int main(int argc, char **argv)
         printf("streaming %s from %s\n", mr_demux_container_name(dx),
                !strncmp(media_path, "http://", 7) ||
                !strncmp(media_path, "https://", 8) ? "network" : "disk");
+        if (http_options.preload_small &&
+            (!strncmp(media_path, "http://", 7) || !strncmp(media_path, "https://", 8)))
+            printf("HTTP preload: %s\n",
+                   mr_demux_source_is_cached(dx) ? "complete" : "streaming");
         if (http_options.source_buffer_bytes && !mr_source_is_hls(media_path)) {
             if (mr_demux_source_is_cached(dx))
                 printf("Fast buffer: whole file cached in Fast RAM (%lu KB)\n",

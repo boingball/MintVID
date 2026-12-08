@@ -45,6 +45,8 @@ typedef struct mr_http_options {
      * HLS segment lookahead. HLS allocates only the fetched segments, never
      * this full amount up front. Zero keeps the legacy one-segment hint. */
     size_t source_buffer_bytes;
+    /* Cache a finite direct HTTP object of up to 512 KiB before playback. */
+    int preload_small;
     /* Fetch a seekable HTTP file in ranged requests of this many bytes
      * instead of one open-ended response. googlevideo throttles one long
      * response to about playback speed when the URL's n= challenge is not
