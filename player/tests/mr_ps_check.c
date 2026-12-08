@@ -124,6 +124,26 @@ int main(void)
     }
     mr_ps_close(&ps);
 
+    {
+        /* The same three pictures without the pack or PES headers. */
+        const size_t offset = 8 + 6 + 3;
+        const uint8_t *es = multi_picture_stream + offset;
+        static const unsigned lengths[] = {14, 6, 6};
+        if (mr_mpeg_es_open(&ps, es, sizeof multi_picture_stream - offset) != MR_OK ||
+            ps.audio.valid || ps.video.fourcc != MR_FOURCC('m','p','g','1'))
+            return 1;
+        for (unsigned i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
+            if (mr_ps_next_packet(&ps, &packet) != MR_OK || !packet.is_video ||
+                packet.has_pts || packet.len != lengths[i])
+                return 1;
+        }
+        if (mr_ps_next_packet(&ps, &packet) != MR_EAGAIN) return 1;
+        mr_ps_rewind(&ps);
+        if (mr_ps_next_packet(&ps, &packet) != MR_OK || packet.data != es)
+            return 1;
+        mr_ps_close(&ps);
+    }
+
     /* Build a valid PS around a 1200-byte audio PES without spelling 1200
      * filler bytes into this source file. `stream`'s first 39 bytes are the
      * complete pack + video PES. */

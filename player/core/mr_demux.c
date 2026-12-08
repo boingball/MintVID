@@ -94,6 +94,8 @@ static mr_container sniff(const uint8_t *b, size_t len)
         return MR_CONTAINER_TS;
     if (len >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0xba)
         return MR_CONTAINER_PS;
+    if (len >= 8 && mr_rb32(b) == 0x000001b3)
+        return MR_CONTAINER_MPEG_ES;
     if (len >= 2 && b[0] == 0xff && b[1] == 0xd8)
         return MR_CONTAINER_RAW_MJPEG;
     if (len >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 &&
@@ -120,6 +122,8 @@ mr_demux *mr_demux_open(const uint8_t *buf, size_t len)
         st = mr_ts_open(&d->u.ts, buf, len);
     else if (kind == MR_CONTAINER_PS)
         st = mr_ps_open(&d->u.ps, buf, len);
+    else if (kind == MR_CONTAINER_MPEG_ES)
+        st = mr_mpeg_es_open(&d->u.ps, buf, len);
     else if (kind == MR_CONTAINER_RAW_MJPEG)
         st = mr_raw_mjpeg_open(&d->u.raw_mjpeg, buf, len);
     else if (kind == MR_CONTAINER_MKV)
@@ -255,7 +259,8 @@ mr_status mr_demux_next_packet(mr_demux *d, mr_packet *pkt)
     if (d->kind == MR_CONTAINER_AVI) status = mr_avi_next_packet(&d->u.avi, pkt);
     else if (d->kind == MR_CONTAINER_MOV) status = mr_mov_next_packet(&d->u.mov, pkt);
     else if (d->kind == MR_CONTAINER_TS) status = mr_ts_next_packet(&d->u.ts, pkt);
-    else if (d->kind == MR_CONTAINER_PS) status = mr_ps_next_packet(&d->u.ps, pkt);
+    else if (d->kind == MR_CONTAINER_PS || d->kind == MR_CONTAINER_MPEG_ES)
+        status = mr_ps_next_packet(&d->u.ps, pkt);
     else if (d->kind == MR_CONTAINER_MKV) status = mr_mkv_next_packet(&d->u.mkv, pkt);
     else if (d->kind == MR_CONTAINER_RAW_MJPEG)
         status = mr_raw_mjpeg_next_packet(&d->u.raw_mjpeg, pkt);
@@ -306,7 +311,8 @@ void mr_demux_rewind(mr_demux *d)
     if (d->kind == MR_CONTAINER_AVI) mr_avi_rewind(&d->u.avi);
     else if (d->kind == MR_CONTAINER_MOV) mr_mov_rewind(&d->u.mov);
     else if (d->kind == MR_CONTAINER_TS) mr_ts_rewind(&d->u.ts);
-    else if (d->kind == MR_CONTAINER_PS) mr_ps_rewind(&d->u.ps);
+    else if (d->kind == MR_CONTAINER_PS || d->kind == MR_CONTAINER_MPEG_ES)
+        mr_ps_rewind(&d->u.ps);
     else if (d->kind == MR_CONTAINER_MKV) mr_mkv_rewind(&d->u.mkv);
     else if (d->kind == MR_CONTAINER_RAW_MJPEG)
         mr_raw_mjpeg_rewind(&d->u.raw_mjpeg);
@@ -355,7 +361,8 @@ const mr_video_info *mr_demux_video(const mr_demux *d)
     if (d->kind == MR_CONTAINER_AVI) return &d->u.avi.video;
     if (d->kind == MR_CONTAINER_MOV) return &d->u.mov.video;
     if (d->kind == MR_CONTAINER_TS) return &d->u.ts.video;
-    if (d->kind == MR_CONTAINER_PS) return &d->u.ps.video;
+    if (d->kind == MR_CONTAINER_PS || d->kind == MR_CONTAINER_MPEG_ES)
+        return &d->u.ps.video;
     if (d->kind == MR_CONTAINER_MKV) return &d->u.mkv.video;
     if (d->kind == MR_CONTAINER_RAW_MJPEG) return &d->u.raw_mjpeg.video;
     return &d->u.raw_mpeg4.video;
@@ -366,7 +373,8 @@ const mr_audio_info *mr_demux_audio(const mr_demux *d)
     if (d->kind == MR_CONTAINER_AVI) return &d->u.avi.audio;
     if (d->kind == MR_CONTAINER_MOV) return &d->u.mov.audio;
     if (d->kind == MR_CONTAINER_TS) return &d->u.ts.audio;
-    if (d->kind == MR_CONTAINER_PS) return &d->u.ps.audio;
+    if (d->kind == MR_CONTAINER_PS || d->kind == MR_CONTAINER_MPEG_ES)
+        return &d->u.ps.audio;
     if (d->kind == MR_CONTAINER_MKV) return &d->u.mkv.audio;
     if (d->kind == MR_CONTAINER_RAW_MJPEG) return &d->u.raw_mjpeg.audio;
     return &d->u.raw_mpeg4.audio;
@@ -403,6 +411,7 @@ const char *mr_demux_container_name(const mr_demux *d)
          : d->kind == MR_CONTAINER_MOV ? "MOV"
          : d->kind == MR_CONTAINER_TS ? "MPEG-TS"
          : d->kind == MR_CONTAINER_PS ? "MPEG-PS"
+         : d->kind == MR_CONTAINER_MPEG_ES ? "MPEG elementary video"
          : d->kind == MR_CONTAINER_MKV ? "Matroska/MKV"
          : d->kind == MR_CONTAINER_RAW_MJPEG ? "raw MJPEG"
          : d->kind == MR_CONTAINER_RAW_MPEG4 ? "raw M4V" : "?";

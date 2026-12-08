@@ -191,6 +191,8 @@ static void parse_track(mr_mkv *m, const uint8_t *p, size_t len)
         else if (codec_is(codec, codec_len, "V_MPEG4/ISO/ASP") ||
                  codec_is(codec, codec_len, "V_MPEG4/ISO/SP"))
             vi.fourcc = MR_FOURCC('m','p','4','v');
+        else if (codec_is(codec, codec_len, "V_MPEG1"))
+            vi.fourcc = MR_FOURCC('m','p','g','1');
         else if (codec_is(codec, codec_len, "V_MPEG2"))
             vi.fourcc = MR_FOURCC('m','p','g','2');
         else if (codec_is(codec, codec_len, "V_MJPEG"))

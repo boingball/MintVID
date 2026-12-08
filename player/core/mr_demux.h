@@ -76,7 +76,8 @@ typedef enum {
     MR_CONTAINER_PS,
     MR_CONTAINER_RAW_MJPEG,
     MR_CONTAINER_RAW_MPEG4,
-    MR_CONTAINER_MKV
+    MR_CONTAINER_MKV,
+    MR_CONTAINER_MPEG_ES
 } mr_container;
 
 typedef struct mr_demux mr_demux;

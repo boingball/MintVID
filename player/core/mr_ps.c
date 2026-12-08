@@ -270,6 +270,18 @@ mr_status mr_ps_open(mr_ps *p, const uint8_t *buf, size_t len)
     return MR_OK;
 }
 
+mr_status mr_mpeg_es_open(mr_ps *p, const uint8_t *buf, size_t len)
+{
+    if (!p || !buf || len < 8 || mr_rb32(buf) != 0x000001b3)
+        return MR_EFORMAT;
+    memset(p, 0, sizeof *p);
+    p->buf = buf;
+    p->len = len;
+    p->elementary = 1;
+    p->video_end = len;
+    return parse_sequence(p) ? MR_OK : MR_EUNSUPPORTED;
+}
+
 /* Advance p->video_scan to the next video PES at or after its current
  * position and open it (video_cursor/video_end/pending_has_pts/
  * pending_pts_us), stopping as soon as one is found. A no-op when a video
@@ -362,6 +374,7 @@ static void scan_for_audio(mr_ps *p)
 mr_status mr_ps_next_packet(mr_ps *p, mr_packet *pkt)
 {
     int have_video, have_audio, serve_video;
+    if (p->elementary) return next_video_chunk(p, pkt);
     pkt->has_pts = 0;
     pkt->pts_us = 0;
     scan_for_video(p);
@@ -380,7 +393,7 @@ void mr_ps_rewind(mr_ps *p)
     p->video_scan = 0;
     p->audio_scan = 0;
     p->video_cursor = 0;
-    p->video_end = 0;
+    p->video_end = p->elementary ? p->len : 0;
     p->audio_cursor = 0;
     p->audio_end = 0;
     p->pending_has_pts = 0;

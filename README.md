@@ -289,8 +289,8 @@ track, subtitles).
 | MPEG-2 Main Profile video | ✅ libmpeg2; TS + B-frames ffmpeg-validated |
 | H.264 High Profile (`avc1`, CABAC, B-frames) | ✅ libavc; ffmpeg-validated |
 | MPEG-TS/M2TS MPEG-1/2 or H.264 + AAC/MP2/AC-3 | ✅ ADTS or LATM AAC; 188/192-byte packets; ffmpeg-validated |
-| Matroska/MKV | ✅ H.264/MPEG-4/MPEG-2/MJPEG video; AAC/MP3/MP2/AC-3/PCM audio; common lacing supported |
-| Raw MJPEG + raw MPEG-4 Visual streams | ✅ |
+| Matroska/MKV | ✅ H.264/MPEG-4/MPEG-1/MPEG-2/MJPEG video; AAC/MP3/MP2/AC-3/PCM audio; common lacing supported |
+| Local MPEG-1/2 elementary video, raw MJPEG and raw MPEG-4 Visual | ✅ |
 | DV (IEC 61834/SMPTE 314M) — PAL 4:2:0 and NTSC/DVCPRO 4:1:1 | ✅ native decoder (libdv-derived); ffmpeg-validated; Quality/Fast (DC-only, ~1.9x) speed modes |
 | Amiga RTG / AGA output | ✅ |
 | VideoCore decoding (PiStorm, `videocodec.library`) | ✅ H.264 and MJPEG on the Raspberry Pi's VPU, scaled and converted to the screen's format; software fallback; hardware-validated on a Pi 4 |

@@ -7,6 +7,7 @@
 typedef struct {
     const uint8_t *buf;
     size_t         len;
+    int            elementary;
     /* Independent, monotonically-advancing scan positions used to locate the
      * next video/audio PES respectively - see mr_ps_next_packet()'s own
      * comment for why these must not share one cursor: fair delivery needs
@@ -38,6 +39,7 @@ typedef struct {
 } mr_ps;
 
 mr_status mr_ps_open(mr_ps *p, const uint8_t *buf, size_t len);
+mr_status mr_mpeg_es_open(mr_ps *p, const uint8_t *buf, size_t len);
 mr_status mr_ps_next_packet(mr_ps *p, mr_packet *pkt);
 void      mr_ps_rewind(mr_ps *p);
 void      mr_ps_close(mr_ps *p);

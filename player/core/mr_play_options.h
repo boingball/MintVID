@@ -7,7 +7,7 @@
  * Playback still sniffs the container; this is only to keep audio-only files
  * out of the video picker. */
 #define MR_VIDEO_FILE_PATTERN \
-    "#?.(avi|divx|mov|mp4|m4v|mkv|mpg|mpeg|mpe|vob|ts|m2ts|mts|m3u8)"
+    "#?.(avi|divx|mov|mp4|m4v|mkv|mpg|mpeg|mpe|m1v|m2v|mpv|ps|vob|ts|m2ts|mts|m3u8)"
 
 typedef enum {
     MR_DISPLAY_AGA = 0,
