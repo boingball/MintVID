@@ -4251,6 +4251,7 @@ int main(int argc, char **argv)
              * but keyframes here too: the fast-forward then costs almost no
              * decode time and the "Buffering..." gap shrinks accordingly. */
             mr_h264_set_drop_nonsync(&dec, smoosh_mode);
+            mr_h264_set_drop_disposable(&dec, 0);
             for (;;) {
                 uint64_t r0, rdt;
                 mr_status ns;
@@ -4258,8 +4259,11 @@ int main(int argc, char **argv)
                 r0 = monotonic_us();
                 ns = mr_demux_next_packet(dx, &pkt);
                 rdt = monotonic_us() - r0;
-                if (ns != MR_OK) { input_eof = 1; break; }
-                if (rdt > LIVE_RESYNC_EDGE_US) break;   /* reached the frontier */
+                if (ns != MR_OK) {
+                    input_eof = 1;
+                    audio_set_input_finished(audio, 1);
+                    break;
+                }
                 if (pkt.is_video && pkt.len) {
                     mr_h264_set_input_pts(&dec, pkt.has_pts, pkt.pts_us);
                     mr_mpeg2_set_input_pts(&dec, pkt.has_pts, pkt.pts_us);
@@ -4268,6 +4272,9 @@ int main(int argc, char **argv)
                                          pkt.is_annexb);
                     mr_decoder_decode(&dec, pkt.data, pkt.len);
                 }
+                /* A slow read marks the frontier, but already consumed its
+                 * packet. Feed it before leaving so a reference is kept. */
+                if (rdt > LIVE_RESYNC_EDGE_US) break;
                 /* audio packets are discarded: the FIFO is flushed below */
                 if (pkt.has_pts) {
                     if (!have_base) { base_pts = pkt.pts_us; have_base = 1; }
