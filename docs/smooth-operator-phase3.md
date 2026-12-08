@@ -6,12 +6,26 @@ The Factory results for this phase are in
 `local Factory results`. The baseline
 archive and player SHA-256 values are in `baseline/published.sha256`.
 
+## Testing publication
+
+Build `1.5.0_261208-0902-test` is available in
+`MintVID/Testing/1.5.0_261208-0902-test` on the Builds share.
+The package uses source commit `ff35fd2`. The publisher passed
+the 030 Workbench launcher, 020 AGA with 8 MiB Fast RAM, 040
+Picasso96 and 060 HAM6 smoke checks. The sealed 020 executable
+also passed the separate CD32 Adaptive H.264 run before publication.
+The baseline archive and four player executables still match their
+stored SHA-256 hashes.
+
 ## Layer II audio
 
 The standalone `bench_mp2` target runs the same MP2 code as the player.
 `MP2_PROFILE=1` separates bitstream and quantizer work, the inverse
 transform, the polyphase window, and PCM packing. It adds timing calls
 to every synthesis sub-block. Use the plain build for total-time A/B.
+In the baseline 060 stage run at full rate, synthesis and the inverse
+transform took 386 ms of 452 ms attributed for mono and 1,226 ms of
+1,459 ms for stereo. This led the first optimisation pass.
 
 The 68060 transform now splits the fixed-point product into pieces that
 fit single-result integer multiplies. It rounds the low term once and
@@ -51,6 +65,13 @@ starvations. The larger kernel-only speedup comes from QEMU user-mode
 and excludes the Amiga scheduler, Paula, the display, and demux I/O.
 The new playback benchmark also reports time spent in the PCM sink so
 the next hardware test can separate it from the decoder.
+An additional 68060 Factory run of the final transform measured
+22.954 s in audio decode, including 0.953 s in the PCM sink, and
+220 Paula starvations. It finished in 32.747 s. Emulator contention
+varied across runs, so use the paired QEMU results for kernel
+comparisons and repeat the full player A/B on hardware. The standalone
+native benchmark also completed with 58 frames, 33,408 samples and
+PCM hash `e3615f5a` for `low.mp2 2 1 1`.
 
 ## 8 MiB H.264 startup
 
@@ -68,6 +89,15 @@ drops. The pinned libavc
 submodule stays pristine. Builds apply the one-hunk patch to a generated
 copy of its API file. Host differential checks still preserve the
 reference B-pictures and match retained pixels after seeking.
+
+A separate 160×128 MBAFF fixture timed out with both the original
+reference allocation and the smaller allocation. GDB caught the
+candidate polling for a free libavc display buffer during sample 7.
+The fixture exercises interlaced playback and is outside the passing
+progressive H.264 coverage. The logs and synthetic clip are in
+`candidate/mbaff/`. The next H.264 debugging pass should inspect
+shared display-buffer ownership and make buffer exhaustion return
+control to the player.
 
 ## Presentation and subtitles
 
@@ -108,6 +138,8 @@ A host fixture also verified the reassembled file byte for byte.
 
 The host decoder, audio, planar and reporting checks passed. The
 HTTP and HTTPS fixture suites and the 68060 assembly audit also passed.
+The shortened corpus-generation check produced a complete manifest
+and byte-identical MP2 fixtures.
 
 ## Reproducing the physical benchmarks
 
