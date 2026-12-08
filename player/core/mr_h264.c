@@ -8,6 +8,7 @@
  * the current display backends.
  */
 #include "mr_h264.h"
+#include "mr_avc.h"
 #include "mr_yuv.h"
 
 #include "ih264_typedefs.h"
@@ -73,6 +74,7 @@ typedef struct {
      * mr_h264_set_drop_nonsync(). */
     int       drop_nonsync;
     int       drop_disposable;
+    int       disposable_safe;
     /* The frame-skip mode mr_h264_set_speed_mode() last selected for the
      * current H.264 performance setting (IVD_SKIP_NONE/B/PB - Quality/
      * Balanced/Fast ask for NONE, Turbo for B, Turbo+ for PB).
@@ -337,6 +339,15 @@ static mr_status avcc_config_to_annexb(h264_state *s,
     }
     if (p >= cfg_len) return MR_EFORMAT;
     count = cfg[p++];
+    if ((cfg[5] & 0x1fu) == 1 && count == 1) {
+        mr_h264_sps sps;
+        /* A missing field can affect paired-picture handling. With POC type
+         * 0, picture order for later pictures uses the previous reference
+         * picture rather than an omitted non-reference B picture. */
+        s->disposable_safe =
+            mr_h264_sps_parse(cfg + 8, mr_rb16(cfg + 6), &sps) == MR_OK &&
+            sps.frame_mbs_only && sps.pic_order_cnt_type == 0;
+    }
     for (i = 0; i < count; i++) {
         uint32_t n;
         mr_status st;
@@ -360,7 +371,7 @@ static uint32_t read_nal_size(const uint8_t *p, unsigned bytes)
     return n;
 }
 
-/* Minimal RBSP bit reader for the first two slice-header fields. Skips
+/* Minimal RBSP bit reader for the first few slice-header fields. Skips
  * emulation-prevention bytes (00 00 03) the same way a real parser does,
  * although first_mb_in_slice/slice_type almost never contain one. */
 typedef struct {
@@ -408,6 +419,7 @@ enum mr_h264_sample_kind mr_h264_classify_sample(const mr_decoder *dec,
                                                  const uint8_t *data,
                                                  uint32_t len, int annexb)
 {
+    const h264_state *s;
     unsigned nls;
     uint32_t p = 0;
     enum mr_h264_sample_kind picture = MR_H264_SAMPLE_KEEP;
@@ -416,7 +428,9 @@ enum mr_h264_sample_kind mr_h264_classify_sample(const mr_decoder *dec,
 
     if (annexb || !dec || dec->codec != &mr_codec_h264 || !dec->priv || !data)
         return MR_H264_SAMPLE_KEEP;
-    nls = ((const h264_state *)dec->priv)->nal_length_size;
+    s = (const h264_state *)dec->priv;
+    if (!s->disposable_safe) return MR_H264_SAMPLE_KEEP;
+    nls = s->nal_length_size;
     if (nls < 1 || nls > 4) return MR_H264_SAMPLE_KEEP;
     while (p < len) {
         uint32_t n;
@@ -565,6 +579,10 @@ static mr_status avcc_sample_to_annexb(h264_state *s,
         n = read_nal_size(data + p, nls);
         p += nls;
         if (!n || n > len - p) return MR_EFORMAT;
+        /* In-band parameter sets can change the picture structure from the
+         * original configuration. Decode normally until the next reset. */
+        if (s->disposable_safe && ((data[p] & 0x1f) == 7 || (data[p] & 0x1f) == 8))
+            s->disposable_safe = 0;
 #ifdef MR_H264_DEBUG
         fprintf(stderr, " nal=%u type=%u", (unsigned)n,
                 (unsigned)(data[p] & 0x1f));
@@ -1251,6 +1269,7 @@ void mr_h264_set_input_annexb(mr_decoder *dec, int is_annexb)
     if (!dec || dec->codec != &mr_codec_h264 || !dec->priv) return;
     s = (h264_state *)dec->priv;
     s->input_annexb = is_annexb != 0;
+    if (s->input_annexb) s->disposable_safe = 0;
 }
 
 int mr_h264_output_pts(mr_decoder *dec, uint64_t *pts_us)

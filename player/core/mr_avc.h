@@ -24,6 +24,7 @@ typedef struct {
     unsigned mb_width;            /* in macroblocks                        */
     unsigned mb_height;           /* of the frame, field pairs included    */
     int      frame_mbs_only;
+    unsigned pic_order_cnt_type;
     unsigned width;               /* the visible picture, after cropping   */
     unsigned height;
 } mr_h264_sps;

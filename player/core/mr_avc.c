@@ -182,6 +182,8 @@ mr_status mr_h264_sps_parse(const uint8_t *nal, uint32_t len,
     }
     get_ue(&b);                                 /* log2_max_frame_num */
     poc_type = get_ue(&b);
+    if (poc_type > 2) return MR_EFORMAT;
+    sps->pic_order_cnt_type = poc_type;
     if (poc_type == 0) {
         get_ue(&b);                             /* log2_max_poc_lsb */
     } else if (poc_type == 1) {

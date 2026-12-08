@@ -155,6 +155,8 @@ static void check_classification(const char *path)
     mr_demux *dx = mr_demux_open_file(path);
     const mr_video_info *vi;
     mr_decoder dec;
+    uint8_t pps[260] = {0};
+    unsigned offset, size;
     assert(dx);
     vi = mr_demux_video(dx);
     assert(vi && vi->config_len >= 5 && (vi->config[4] & 3) == 3);
@@ -178,6 +180,21 @@ static void check_classification(const char *path)
     assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable - 1, 0) ==
            MR_H264_SAMPLE_KEEP);
     assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 1) ==
+           MR_H264_SAMPLE_KEEP);
+
+    /* The first PPS from the fixture's avcC, repeated in-band. A decoder
+     * that accepted a new parameter set must stop assuming the old one. */
+    assert((vi->config[5] & 31) == 1);
+    offset = 8 + mr_rb16(vi->config + 6);
+    assert(offset + 3 < vi->config_len && vi->config[offset++] == 1);
+    size = mr_rb16(vi->config + offset);
+    assert(size && size <= sizeof pps - 4 && offset + 2 + size <= vi->config_len);
+    pps[2] = (uint8_t)(size >> 8);
+    pps[3] = (uint8_t)size;
+    memcpy(pps + 4, vi->config + offset + 2, size);
+    assert((pps[4] & 31) == 8);
+    mr_decoder_decode(&dec, pps, size + 4);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 0) ==
            MR_H264_SAMPLE_KEEP);
     mr_decoder_close(&dec);
     mr_demux_close(dx);

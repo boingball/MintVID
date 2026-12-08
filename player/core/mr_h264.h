@@ -10,8 +10,9 @@
 
 #include "mr_codec.h"
 
-/* Recognise ordinary non-reference B pictures in complete AVCC samples.
- * Reference pictures, metadata, Annex B, and ambiguous samples are kept. */
+/* Recognise non-reference B pictures in complete progressive AVCC samples
+ * with a fixed parameter set and picture order count type 0. Reference
+ * pictures, metadata, Annex B, and ambiguous samples are kept. */
 enum mr_h264_sample_kind {
     MR_H264_SAMPLE_KEEP, MR_H264_SAMPLE_DISPOSABLE, MR_H264_SAMPLE_IDR
 };

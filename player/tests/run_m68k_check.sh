@@ -107,7 +107,7 @@ CORE="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
       vendor/libmpeg2/libmpeg2/cpu_state.c vendor/libmpeg2/libmpeg2/decode.c \
       vendor/libmpeg2/libmpeg2/header.c vendor/libmpeg2/libmpeg2/idct.c \
       vendor/libmpeg2/libmpeg2/motion_comp.c vendor/libmpeg2/libmpeg2/motion_comp_swar.c vendor/libmpeg2/libmpeg2/slice.c \
-      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_h264.c \
+      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_avc.c core/mr_h264.c \
       core/mr_msvideo1.c core/mr_rle.c core/mr_rawvideo.c core/mr_yuv.c \
       core/mr_yuv_m68k.S core/mr_dv.c $LIBDV_SRC"
 
@@ -127,7 +127,7 @@ CORE_060="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
       vendor/libmpeg2/libmpeg2/cpu_state.c vendor/libmpeg2/libmpeg2/decode.c \
       vendor/libmpeg2/libmpeg2/header.c vendor/libmpeg2/libmpeg2/idct.c \
       vendor/libmpeg2/libmpeg2/motion_comp.c vendor/libmpeg2/libmpeg2/motion_comp_swar.c vendor/libmpeg2/libmpeg2/slice.c \
-      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_h264.c \
+      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_avc.c core/mr_h264.c \
       core/mr_msvideo1.c core/mr_rle.c core/mr_rawvideo.c core/mr_yuv.c \
       core/mr_yuv_m68k.S core/mr_dv.c $LIBDV_SRC"
 LIBAVC_SRC="$(printf '%s\n' vendor/libavc/common/*.c \
