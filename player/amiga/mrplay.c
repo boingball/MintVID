@@ -277,6 +277,7 @@ static int deferred_player_event;
 static struct Task *g_main_task;
 static ULONG status_file_seq;
 static int status_file_available;
+static int final_status_published;
 static int playing_status_published;
 static char playing_status_codec[MR_PLAYER_CODEC_MAX];
 static char playing_status_text[MR_PLAYER_STATUS_TEXT_MAX];
@@ -374,6 +375,9 @@ static void player_status(LONG state, const char *codec, const char *text)
 {
     mr_player_status_snapshot snapshot;
     BPTR file;
+    final_status_published = state == MR_PLAYER_STATE_ERROR ||
+                             state == MR_PLAYER_STATE_UNSUPPORTED ||
+                             state == MR_PLAYER_STATE_ENDED;
     mr_player_status_set(control_block, state, codec, text);
     if (!status_file_available) return;
     memset(&snapshot, 0, sizeof snapshot);
@@ -1908,6 +1912,9 @@ static void publish_open_progress(void)
     unsigned long seq;
     clock_t now;
     if (FindTask(NULL) != g_main_task) return;
+    /* Stopping the fetch worker runs this hook once more. A leftover progress
+     * line must not replace the reason the player is exiting. */
+    if (final_status_published) return;
     seq = mr_http_progress_read(text, sizeof text);
     if (!seq || seq == g_open_progress_seq || !text[0]) return;
     now = clock();

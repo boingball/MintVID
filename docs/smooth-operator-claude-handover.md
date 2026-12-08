@@ -67,3 +67,5 @@ The 68k assembly matched the C decoder exactly on Twitch captures in Fast, Turbo
 `run_m68k_check.sh` lacked `mr_twitch.c`, so its decoder could not link. The list is fixed, but the full script has not been rerun. If the damage remains, capture a `--live-diag` log and note whether an ad had just ended.
 
 YouTube in Adaptive stayed black at "Display open; buffering first frame...". Playback waits for about 400 ms of sound, which took 8 or 9 full-quality 640x360 pictures. The first picture is now shown as soon as it is decoded. On the 68060 emulator with a local 640x360 file the black time fell from 11.7 s to 4.5 s. Decoding speed is unchanged, so Turbo or Turbo+ remains the sensible choice for 360p at 50 MHz.
+
+An offline Twitch channel left "Reading response from usher.ttvnw.net..." in the controller although the player had exited. Stopping the fetch worker ran the progress hook once more and replaced the final status. A final status is now kept. Reproduced and checked through the MintVID window on the 68060 emulator. The earlier stuck "Waiting for www.youtube.com" may have had the same cause.
