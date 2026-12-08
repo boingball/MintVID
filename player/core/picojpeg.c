@@ -17,6 +17,7 @@
 #define PJPG_MAX_TABLES 4
 #define PJPG_IN_CHUNK 128
 #define PJPG_MARKER_NONE 0
+#define PJ_LOOK_BITS 9
 
 typedef signed short pj_i16;
 typedef unsigned short pj_u16;
@@ -29,6 +30,9 @@ typedef struct {
 	pj_u16 firstCode[16];
 	pj_u16 firstSym[16];
 	pj_u16 numVals;
+	/* MintVID: codes of up to PJ_LOOK_BITS bits, as length << 8 | symbol. 0 =
+	 * a longer code. */
+	pj_u16 look[1 << PJ_LOOK_BITS];
 } PjHuffTable;
 
 typedef struct {
@@ -74,7 +78,9 @@ static pj_u8 *gJpegData;
 static unsigned long gJpegSize;
 static unsigned long gPos;
 static unsigned long gScanPos;
-static int gBitBuf;
+/* MintVID: the next gBitsLeft bits of the scan, left-aligned. Album artwork
+ * could afford a function call per bit, 25 pictures a second cannot. */
+static unsigned int gBitBuf;
 static int gBitsLeft;
 static int gMarker;
 static int gWidth;
@@ -176,31 +182,40 @@ static int pj_read_entropy_byte(void)
 	return c;
 }
 
-static int pj_get_bit(void)
+/* Top up to at least 25 bits, or to the end of the scan or next marker. */
+static void pj_fill_bits(void)
 {
-	int c;
-	if (!gBitsLeft) {
-		c = pj_read_entropy_byte();
-		if (c < 0)
-			return -1;
-		gBitBuf = c;
-		gBitsLeft = 8;
+	const pj_u8 *data = gJpegData;
+	unsigned long pos = gScanPos;
+	while (gBitsLeft <= 24 && pos < gJpegSize && !gMarker) {
+		int c = data[pos];
+		if (c == 0xFF) {
+			gScanPos = pos;
+			c = pj_read_entropy_byte();
+			pos = gScanPos;
+			if (c < 0)
+				break;
+		} else
+			pos++;
+		gBitBuf |= (unsigned int)c << (24 - gBitsLeft);
+		gBitsLeft += 8;
 	}
-	c = (gBitBuf >> 7) & 1;
-	gBitBuf = (gBitBuf << 1) & 0xFF;
-	gBitsLeft--;
-	return c;
+	gScanPos = pos;
 }
 
 static int pj_get_bits(int n)
 {
-	int v = 0;
-	while (n-- > 0) {
-		int b = pj_get_bit();
-		if (b < 0)
+	int v;
+	if (!n)
+		return 0;
+	if (gBitsLeft < n) {
+		pj_fill_bits();
+		if (gBitsLeft < n)
 			return -1;
-		v = (v << 1) | b;
 	}
+	v = (int)(gBitBuf >> (32 - n));
+	gBitBuf <<= n;
+	gBitsLeft -= n;
 	return v;
 }
 
@@ -229,6 +244,21 @@ static unsigned char pj_build_huff(PjHuffTable *ht)
 			return PJPG_BAD_DHT_COUNTS;
 	}
 	ht->numVals = (pj_u16)sym;
+	memset(ht->look, 0, sizeof(ht->look));
+	for (i = 0; i < PJ_LOOK_BITS; i++) {
+		int n;
+		int span = 1 << (PJ_LOOK_BITS - 1 - i);
+		for (n = 0; n < ht->bits[i]; n++) {
+			int at = (ht->firstCode[i] + n) * span;
+			int k;
+			pj_u16 entry = (pj_u16)((i + 1) << 8 | ht->vals[ht->firstSym[i] + n]);
+			/* A malformed table can overflow its code space. The first
+			 * match wins, as in the bit-by-bit search. */
+			for (k = at; k < at + span && k < (1 << PJ_LOOK_BITS); k++)
+				if (!ht->look[k])
+					ht->look[k] = entry;
+		}
+	}
 	ht->valid = 1;
 	return 0;
 }
@@ -236,23 +266,28 @@ static unsigned char pj_build_huff(PjHuffTable *ht)
 static int pj_huff_decode(const PjHuffTable *ht)
 {
 	int len;
-	int code = 0;
-	if (!ht->valid)
-		return -1;
-	for (len = 1; len <= 16; len++) {
-		int b = pj_get_bit();
-		int count;
-		int first;
-		int idx;
-		if (b < 0)
+	int entry;
+	if (gBitsLeft < 16)
+		pj_fill_bits();
+	entry = ht->look[gBitBuf >> (32 - PJ_LOOK_BITS)];
+	if (entry) {
+		len = entry >> 8;
+		if (len > gBitsLeft)
 			return -1;
-		code = (code << 1) | b;
-		count = ht->bits[len - 1];
-		first = ht->firstCode[len - 1];
+		gBitBuf <<= len;
+		gBitsLeft -= len;
+		return entry & 0xFF;
+	}
+	for (len = PJ_LOOK_BITS + 1; len <= 16 && len <= gBitsLeft; len++) {
+		int code = (int)(gBitBuf >> (32 - len));
+		int count = ht->bits[len - 1];
+		int first = ht->firstCode[len - 1];
 		if (count && code >= first && code < first + count) {
-			idx = ht->firstSym[len - 1] + code - first;
+			int idx = ht->firstSym[len - 1] + code - first;
 			if (idx < 0 || idx >= ht->numVals)
 				return -1;
+			gBitBuf <<= len;
+			gBitsLeft -= len;
 			return ht->vals[idx];
 		}
 	}
@@ -727,6 +762,58 @@ static void pj_ycbcr_to_rgb(int y, int cb, int cr, pj_u8 *r, pj_u8 *g, pj_u8 *b)
 	*b = (pj_u8)pj_clamp(y + ((454 * cbb) >> 8));
 }
 
+/* MintVID: one 8x8 luma block and the chroma samples covering it. The chroma
+ * terms are worked out once per sample, however many pixels share it. */
+#define PJ_CLIP_LOW 256
+static pj_u8 gClipStore[PJ_CLIP_LOW + 256 + 256];
+static short gCrR[256], gCbB[256];
+static int gCrG[256], gCbG[256];
+static int gColourReady;
+
+static void pj_colour_init(void)
+{
+	int i;
+	if (gColourReady)
+		return;
+	for (i = 0; i < (int)sizeof(gClipStore); i++)
+		gClipStore[i] = (pj_u8)pj_clamp(i - PJ_CLIP_LOW);
+	for (i = 0; i < 256; i++) {
+		gCrR[i] = (short)((359 * (i - 128)) >> 8);
+		gCbB[i] = (short)((454 * (i - 128)) >> 8);
+		gCrG[i] = 183 * (i - 128);
+		gCbG[i] = 88 * (i - 128);
+	}
+	gColourReady = 1;
+}
+
+static void pj_colour_block(const pj_u8 *y, const pj_u8 *cb, const pj_u8 *cr,
+	int hShift, int vShift, pj_u8 *r, pj_u8 *g, pj_u8 *b)
+{
+	int row, x;
+	for (row = 0; row < 8; row++) {
+		const pj_u8 *cbp = cb + (row >> vShift) * 8;
+		const pj_u8 *crp = cr + (row >> vShift) * 8;
+		for (x = 8 >> hShift; x > 0; x--) {
+			int cbv = *cbp++;
+			int crv = *crp++;
+			const pj_u8 *cr_r = gClipStore + PJ_CLIP_LOW + gCrR[crv];
+			const pj_u8 *c_g = gClipStore + PJ_CLIP_LOW -
+				((gCbG[cbv] + gCrG[crv]) >> 8);
+			const pj_u8 *cb_b = gClipStore + PJ_CLIP_LOW + gCbB[cbv];
+			int v = *y++;
+			*r++ = cr_r[v];
+			*g++ = c_g[v];
+			*b++ = cb_b[v];
+			if (hShift) {
+				v = *y++;
+				*r++ = cr_r[v];
+				*g++ = c_g[v];
+				*b++ = cb_b[v];
+			}
+		}
+	}
+}
+
 static void pj_reset_dc(void)
 {
 	int i;
@@ -894,7 +981,7 @@ unsigned char pjpeg_decode_mcu(void)
 	pj_u8 yBlocks[4][64];
 	pj_u8 cbBlock[64];
 	pj_u8 crBlock[64];
-	int bx, by, y, x, i;
+	int bx, by, i;
 	unsigned char status;
 	if (gMcuIndex >= gMcuPerRow * gMcuPerCol)
 		return PJPG_NO_MORE_BLOCKS;
@@ -903,9 +990,6 @@ unsigned char pjpeg_decode_mcu(void)
 		if (status)
 			return status;
 	}
-	memset(gMCUBufR, 0, sizeof(gMCUBufR));
-	memset(gMCUBufG, 0, sizeof(gMCUBufG));
-	memset(gMCUBufB, 0, sizeof(gMCUBufB));
 	if (gNumComps == 1) {
 		status = pj_decode_block(0, gMCUBufR);
 		if (status)
@@ -937,7 +1021,6 @@ unsigned char pjpeg_decode_mcu(void)
 			gMCUBufB[i] = (pj_u8)((yv * k + 127) / 255);
 		}
 	} else {
-		int yCount = gComp[0].h * gComp[0].v;
 		int bi = 0;
 		for (by = 0; by < gComp[0].v; by++) {
 			for (bx = 0; bx < gComp[0].h; bx++) {
@@ -946,28 +1029,21 @@ unsigned char pjpeg_decode_mcu(void)
 					return status;
 			}
 		}
-		(void)yCount;
 		status = pj_decode_block(1, cbBlock);
 		if (status)
 			return status;
 		status = pj_decode_block(2, crBlock);
 		if (status)
 			return status;
-		for (y = 0; y < gMcuH; y++) {
-			for (x = 0; x < gMcuW; x++) {
-				int yBlockX = x / 8;
-				int yBlockY = y / 8;
-				int yBlock = yBlockY * gComp[0].h + yBlockX;
-				int ySample = yBlocks[yBlock][(y & 7) * 8 + (x & 7)];
-				int cX = (x * 8) / gMcuW;
-				int cY = (y * 8) / gMcuH;
-				int off = (y / 8) * (gMcuW / 8) * 64 + (x / 8) * 64 +
-					(y & 7) * 8 + (x & 7);
-				pj_ycbcr_to_rgb(ySample, cbBlock[cY * 8 + cX],
-					crBlock[cY * 8 + cX], &gMCUBufR[off], &gMCUBufG[off],
-					&gMCUBufB[off]);
+		pj_colour_init();
+		bi = 0;
+		for (by = 0; by < gComp[0].v; by++)
+			for (bx = 0; bx < gComp[0].h; bx++, bi++) {
+				int chroma = (by * 32) + bx * 4;
+				pj_colour_block(yBlocks[bi], cbBlock + chroma, crBlock + chroma,
+					gComp[0].h - 1, gComp[0].v - 1, gMCUBufR + bi * 64,
+					gMCUBufG + bi * 64, gMCUBufB + bi * 64);
 			}
-		}
 	}
 	gMcuIndex++;
 	if (gRestartInterval)
