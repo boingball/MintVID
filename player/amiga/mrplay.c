@@ -5224,12 +5224,16 @@ int main(int argc, char **argv)
                          * source that decodes faster than it presents still
                          * cannot grow the video queue without bound. */
                         int queue_full = qcount >= video_cap;
-                        int pts_late = !mpeg_video && !throughput_mode &&
+                        /* A late picture is still the only picture we can
+                         * show when the queue is empty. Dropping it makes
+                         * every later packet late too while audio advances,
+                         * leaving a permanent black/frozen video window. */
+                        int pts_late = qcount > 0 && !mpeg_video && !throughput_mode &&
                             playback_started && pkt.has_pts &&
                             (int64_t)packet_clock_us -
                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                                 (int64_t)period_us;
-                        int mrescue = micro_rescue.active != 0;
+                        int mrescue = qcount > 0 && micro_rescue.active != 0;
                         skip_stale_output = queue_full || pts_late || mrescue;
                         skip_reason_queue_full = queue_full;
                         skip_reason_pts_late = pts_late;

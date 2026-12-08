@@ -1467,7 +1467,13 @@ static int read_headers(http_source *h, size_t *header_len)
     while (used < sizeof h->header) {
         int n = net_read_some(h, h->header + used, sizeof h->header - used);
         if (n <= 0) {
-            mr_source_set_error("HTTP server closed before response headers");
+            const char *reason = mr_source_last_error();
+            if (n < 0 || !reason ||
+                (strcmp(reason, "HTTP read timed out") &&
+                 strcmp(reason, "HTTP read interrupted")))
+                mr_source_set_error(n < 0 ? "HTTP response header read failed" :
+                                    "HTTP server closed before response headers");
+            mr_http_progress("Header read failed for %s", h->parsed_url.host);
             return 0;
         }
         used += (size_t)n;
@@ -1481,6 +1487,7 @@ static int read_headers(http_source *h, size_t *header_len)
     *header_len = (size_t)end;
     h->prefetch_pos = (size_t)end;
     h->prefetch_len = used;
+    mr_http_progress("Reading response from %s...", h->parsed_url.host);
     return 1;
 }
 
