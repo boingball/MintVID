@@ -786,6 +786,14 @@ static int pes_append(mr_ts_pes *p, const uint8_t *data, size_t len)
     return 1;
 }
 
+static void clear_pes(mr_ts_pes *p)
+{
+    p->len = 0;
+    p->expected = 0;
+    p->active = 0;
+    p->has_pts = 0;
+}
+
 static mr_status emit_pes(mr_ts *t, mr_ts_pes *p, int video, mr_packet *pkt)
 {
     mr_status st;
@@ -818,10 +826,7 @@ static mr_status emit_pes(mr_ts *t, mr_ts_pes *p, int video, mr_packet *pkt)
         pkt->len = (uint32_t)p->len;
         st = p->len ? MR_OK : MR_EAGAIN;
     }
-    p->len = 0;
-    p->expected = 0;
-    p->active = 0;
-    p->has_pts = 0;
+    clear_pes(p);
     if (t->timing_enabled) {
         if (video) t->timing.video_us += ticks_us(begin);
         else t->timing.audio_us += ticks_us(begin);
@@ -834,14 +839,15 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
     uint8_t packet[192];
     unsigned service_countdown = TS_SERVICE_PACKETS;
     while (t->cursor + (size_t)t->packet_size <= t->len) {
-        const uint8_t *p, *es;
+        const uint8_t *p, *es, *header;
         size_t n, es_len;
         int pusi, has_pts;
         uint16_t pid;
         uint64_t pts;
         size_t expected;
         mr_ts_pes *a;
-        int video;
+        int video, discontinuity;
+        unsigned cc;
         clock_t mark = 0;
         clock_t handling_mark = 0;
 
@@ -863,21 +869,52 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
             service_countdown = TS_SERVICE_PACKETS;
         }
         if (t->timing_enabled) mark = clock();
-        p = payload(packet + t->sync_off, &n, &pusi, &pid);
-        if (t->timing_enabled) t->timing.sync_us += ticks_us(mark);
-        if (!p || (pid != t->video_pid && pid != t->audio_pid)) {
+        header = packet + t->sync_off;
+        pid = (uint16_t)(((header[1] & 0x1f) << 8) | header[2]);
+        if (header[0] != TS_SYNC ||
+            (pid != t->video_pid && pid != t->audio_pid)) {
             t->cursor += (size_t)t->packet_size;
             continue;
         }
         video = pid == t->video_pid;
         a = video ? &t->video_pes : &t->audio_pes;
+        discontinuity = (header[3] & 0x20) && header[4] > 0 &&
+                        header[4] <= 183 && (header[5] & 0x80);
+        /* A clean epoch boundary at a new PES also ends the previous
+         * unbounded PES. Keep its payload if its own continuity held. */
+        if (discontinuity && !(header[1] & 0x80) &&
+            (header[1] & 0x40) && a->active && a->len && !a->expected)
+            return emit_pes(t, a, video, pkt);
+        if (discontinuity || (header[1] & 0x80)) {
+            clear_pes(a);
+            a->have_cc = 0;
+        }
+        p = payload(header, &n, &pusi, &pid);
+        if (t->timing_enabled) t->timing.sync_us += ticks_us(mark);
+        if (!p || !n) {
+            t->cursor += (size_t)t->packet_size;
+            continue;
+        }
         if (t->timing_enabled) handling_mark = clock();
+        cc = header[3] & 15;
+        if (a->have_cc) {
+            if (cc == a->last_cc) {
+                t->cursor += (size_t)t->packet_size;
+                continue;
+            }
+            if (cc != ((a->last_cc + 1) & 15)) clear_pes(a);
+        }
 
         /* Return the completed old PES first. Leave this PUSI packet at the
-         * cursor so the next call starts the new PES without losing bytes. */
-        if (pusi && a->active && a->len)
-            return emit_pes(t, a, video, pkt);
+         * cursor and leave its continuity counter unconsumed. A bounded
+         * PES cannot end early without dropping bytes. */
+        if (pusi && a->active && a->len) {
+            if (!a->expected) return emit_pes(t, a, video, pkt);
+            clear_pes(a);
+        }
 
+        a->last_cc = cc;
+        a->have_cc = 1;
         t->cursor += (size_t)t->packet_size;
         es = p;
         es_len = n;
@@ -939,7 +976,8 @@ mr_status mr_ts_next_packet(mr_ts *t, mr_packet *pkt)
         t->video_pes.drained = 1;
         return emit_pes(t, &t->video_pes, 1, pkt);
     }
-    if (!t->audio_pes.drained && t->audio_pes.len) {
+    if (!t->audio_pes.drained && t->audio_pes.len &&
+        (!t->audio_pes.expected || t->audio_pes.len >= t->audio_pes.expected)) {
         t->audio_pes.drained = 1;
         return emit_pes(t, &t->audio_pes, 0, pkt);
     }
@@ -954,6 +992,7 @@ void mr_ts_rewind(mr_ts *t)
     t->video_pes.active = t->audio_pes.active = 0;
     t->video_pes.has_pts = t->audio_pes.has_pts = 0;
     t->video_pes.drained = t->audio_pes.drained = 0;
+    t->video_pes.have_cc = t->audio_pes.have_cc = 0;
 }
 
 void mr_ts_close(mr_ts *t)

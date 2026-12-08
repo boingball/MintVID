@@ -20,6 +20,8 @@ typedef struct {
     int      has_pts;
     int      active;
     int      drained;
+    int      have_cc;
+    unsigned last_cc;
 } mr_ts_pes;
 
 typedef struct {
