@@ -327,7 +327,7 @@ audio and video options as the controller.
 
 @{b}H.264 performance modes@{ub}
 
-Turbo remains the default. Auto resolves to the same policy.
+Adaptive is the default. Auto resolves to Turbo's policy.
 
   Quality   full filtering and no deliberate frame skipping
   Balanced  in-loop deblocking disabled; motion compensation stays exact
@@ -342,6 +342,9 @@ Turbo remains the default. Auto resolves to the same policy.
             keyframe restores the picture, but the video keeps moving and
             audio comes first. Meant for streams with no B-frames, such as
             YouTube 360p, where Turbo has nothing to skip
+  Adaptive  the default: starts at Quality and, only while the CPU
+            falls behind, steps down through B-picture skipping, Turbo,
+            Smoosh and keyframes only, then back up once it keeps up
 
 Use Fast when keeping every frame matters more than maximum speed. Every
 mode from Balanced down disables deblocking on keyframes as well as other

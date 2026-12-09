@@ -57,10 +57,11 @@ void mr_play_options_default(mr_play_options *o)
      * a direct "mrplay <url>" invocation keeps its own conservative default of
      * off. Disable with --no-live-resync. */
     o->live_resync = 1;
-    /* Turbo keeps the P-frame reference chain while applying the strongest
-     * practical libavc degradation policy and skipping B pictures - see
-     * mr_h264_set_speed_mode(). */
-    o->h264_performance = MR_H264_PERF_TURBO;
+    /* Adaptive starts at full quality and steps H.264 down (skip B
+     * pictures, Turbo, Smoosh, keyframes only) only while the CPU falls
+     * behind, then back up - see mr_adaptive_update(). It is the default
+     * for a fresh install and for settings reset by an upgrade. */
+    o->h264_performance = MR_H264_PERF_ADAPTIVE;
     o->audio_rate = MR_AUDIO_RATE_NORMAL;
     o->fast_buffer = MR_FAST_BUFFER_AUTO;
     /* On by default for every GUI-launched session (local file or network

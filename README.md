@@ -656,7 +656,8 @@ The **VQ** chooser trades picture quality for decode speed. It mostly sets
 H.264's performance mode (`--h264-speed=`). For DV, Quality and Adaptive
 decode in full, while other choices use DC-only DV. For MPEG-1/2, Quality
 keeps every picture, Turbo+ skips B pictures, and the other modes skip
-B pictures when playback falls behind. Turbo is the default.
+B pictures when playback falls behind. Adaptive is the default (Turbo
+before 1.5).
 
 | Mode | H.264 decoder policy | When to use it |
 |------|----------------------|----------------|

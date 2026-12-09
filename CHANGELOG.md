@@ -32,6 +32,12 @@
   unpacked on (a real 68030, UAE) listed them. Both GUIs now also check for
   Emu68's `devicetree.resource`.
 
+### Changed
+
+- **Adaptive is the default VQ.** A fresh install, and an upgrade whose
+  saved controller settings are reset, start on Adaptive instead of Turbo.
+  Settings saved with another VQ choice keep it.
+
 ## 1.5.0 - 2026-11-12
 
 ### Added
