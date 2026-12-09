@@ -175,3 +175,5 @@ YouTube live 144p and Twitch 160p have no B-frames and one reference picture (Tw
 - `--smoosh-deblock`: keep libavc's deblocking in Smoosh (`mr_h264_set_smoosh_deblock()`, degrade bit 1 left off). Softer edges, about 10% more video decode time.
 
 Emulated 060, 60 s of live forsen (overloaded, so relative only): plain 36 pictures / 13.3 s silence / longest 2.4 s; clean 27 / 9.3 s / 1.1 s; deblock 37 / 15.5 s / 2.8 s.
+
+Both are also a **Smoosh** chooser in the controller windows (ReAction: third row; GadTools: bottom right): Smear (default, as before), Clean, Deblock. It is `mr_play_options.smoosh_style`, added at the end of the struct so `mr_saved_options_load()` still accepts settings saved by 1.5 (the shorter record) and keeps them; it reaches the IPTV/YouTube/Twitch browsers through `mr_master_options_apply()`. It applies to Smoosh and to Adaptive's Smoosh level. `tests/mr_iptv_check.c` pins the switches and their round trip.

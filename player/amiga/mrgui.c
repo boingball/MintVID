@@ -117,6 +117,7 @@ enum {
     G_PLAYLIST,
     G_SKIP_AFTER,
     G_AUDIO_OUT,
+    G_SMOOSH,
     G_VIDEOCORE,
     G_TWITCH
 };
@@ -149,6 +150,7 @@ static ULONG skip_after_row(unsigned ms)
  * its own, only when ahi.device opens - otherwise Paula is the only output
  * and the window stays as it was. Row i plays to audio_out_values[i]. */
 static Object *g_audio_out;
+static Object *g_smoosh;          /* Smoosh: Smear, Clean, Deblock (rows) */
 static mr_audio_output audio_out_values[1 + MR_AUDIO_OUT_AHI_UNITS];
 static unsigned audio_out_count;
 /* "VideoCore decoding" checkbox (--no-videocore when cleared): created, on a
@@ -452,6 +454,12 @@ static void read_play_options(Object *mode, Object *c2p, Object *h264,
                          : MR_FAST_BUFFER_AUTO;
     options->no_audio = checked_no_audio != 0;
     options->mono_audio = checked_mono != 0;
+    if (g_smoosh) {
+        ULONG row = 0;
+        GetAttr(CHOOSER_Selected, g_smoosh, &row);
+        options->smoosh_style = row <= MR_SMOOSH_DEBLOCK ? (int)row
+                                                         : MR_SMOOSH_SMEAR;
+    }
     if (g_audio_out) {
         ULONG row = 0;
         GetAttr(CHOOSER_Selected, g_audio_out, &row);
@@ -1824,6 +1832,8 @@ int main(void)
     struct List skip_after_modes;
     Object *skip_after_label;
     struct List audio_out_modes;
+    struct List smoosh_modes;
+    Object *smoosh_label;
     Object *audio_out_label;
     Object *controls_extra;
     struct List audio_rate_modes;
@@ -1845,6 +1855,7 @@ int main(void)
     ULONG initial_audio_rate, initial_fast_buffer, initial_no_audio;
     ULONG initial_mono_audio, initial_video_mode, initial_skip_after;
     ULONG initial_audio_out;
+    ULONG initial_smoosh;
 
     window_object = NULL;
     timermask = 0;
@@ -1917,6 +1928,11 @@ int main(void)
     audio_out_label = NULL;
     g_audio_out = NULL;
     audio_out_count = 0;
+    smoosh_modes.lh_Head = (struct Node *)&smoosh_modes.lh_Tail;
+    smoosh_modes.lh_Tail = NULL;
+    smoosh_modes.lh_TailPred = (struct Node *)&smoosh_modes.lh_Head;
+    smoosh_label = NULL;
+    g_smoosh = NULL;
     g_videocore = NULL;
     controls_extra = NULL;
     audio_rate_modes.lh_Head = (struct Node *)&audio_rate_modes.lh_Tail;
@@ -2113,6 +2129,9 @@ int main(void)
     initial_skip_after = skip_after_row(have_saved_options
                                         ? saved_options.skip_trigger_ms
                                         : MR_SKIP_TRIGGER_DEFAULT_MS);
+    initial_smoosh = have_saved_options &&
+                     saved_options.smoosh_style <= MR_SMOOSH_DEBLOCK
+                   ? (ULONG)saved_options.smoosh_style : 0;
     initial_audio_out = 0;
     if (have_saved_options) {
         ULONG row;
@@ -2222,6 +2241,22 @@ int main(void)
     skip_after_label = (Object *)NewObject(LABEL_GetClass(), NULL,
                                            LABEL_Text, (ULONG)"Skip after",
                                            TAG_DONE);
+    /* Smear/Clean/Deblock rows match MR_SMOOSH_* (mr_play_options.h). */
+    if (!add_chooser_node(&smoosh_modes, "Smear") ||
+        !add_chooser_node(&smoosh_modes, "Clean") ||
+        !add_chooser_node(&smoosh_modes, "Deblock"))
+        goto cleanup;
+    g_smoosh = (Object *)NewObject(CHOOSER_GetClass(), NULL,
+                                   GA_ID, G_SMOOSH,
+                                   GA_RelVerify, TRUE,
+                                   CHOOSER_Labels, (ULONG)&smoosh_modes,
+                                   CHOOSER_Selected, initial_smoosh,
+                                   TAG_DONE);
+    smoosh_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+                                       LABEL_Text, (ULONG)"Smoosh",
+                                       TAG_DONE);
+    if (!g_smoosh || !smoosh_label)
+        goto cleanup;
     if (audio_out_count) {
         g_audio_out = (Object *)NewObject(CHOOSER_GetClass(), NULL,
                                           GA_ID, G_AUDIO_OUT,
@@ -2336,12 +2371,15 @@ int main(void)
     /* Audio output and VideoCore decoding get a third row rather than
      * squeezing the full second one past 640 pixels, at their natural
      * widths on the left; each is there only when its hardware is. */
-    if (g_audio_out || g_videocore) {
+    {
         controls_extra = (Object *)NewObject(LAYOUT_GetClass(), NULL,
                                              LAYOUT_Orientation,
                                              LAYOUT_ORIENT_HORIZ,
                                              LAYOUT_HorizAlignment, LALIGN_LEFT,
                                              LAYOUT_SpaceInner, TRUE,
+                                             LAYOUT_AddChild, (ULONG)g_smoosh,
+                                             CHILD_Label, (ULONG)smoosh_label,
+                                             CHILD_WeightedWidth, 0,
                                              g_audio_out ? LAYOUT_AddChild
                                                          : TAG_IGNORE,
                                              (ULONG)g_audio_out,
@@ -2612,6 +2650,7 @@ int main(void)
                 case G_MONO_AUDIO:
                 case G_SKIP_AFTER:
                 case G_AUDIO_OUT:
+                case G_SMOOSH:
                 case G_VIDEOCORE:
                     publish_play_options(master_options, mode, c2p, h264,
                                          lace, scale, audio_rate, fast_buffer,
@@ -2754,6 +2793,8 @@ cleanup:
                 if (g_audio_out) DisposeObject(g_audio_out);
                 if (audio_out_label) DisposeObject(audio_out_label);
                 if (g_videocore) DisposeObject(g_videocore);
+                if (g_smoosh) DisposeObject(g_smoosh);
+                if (smoosh_label) DisposeObject(smoosh_label);
             }
         }
 
@@ -2796,8 +2837,10 @@ cleanup:
     free_chooser_nodes(&video_modes);
     free_chooser_nodes(&skip_after_modes);
     free_chooser_nodes(&audio_out_modes);
+    free_chooser_nodes(&smoosh_modes);
     g_skip_after = NULL;
     g_audio_out = NULL;
+    g_smoosh = NULL;
     g_videocore = NULL;
     close_reaction_classes();
     return status;

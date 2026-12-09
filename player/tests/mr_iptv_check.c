@@ -1000,6 +1000,29 @@ int main(void) {
     assert(!strstr(args, "--twitch-chat"));
     o.display = MR_DISPLAY_PISTORM_PAULA;
     o.twitch_chat = 0;
+    {
+        /* The Smoosh style reaches mrplay as a switch and reads back. */
+        mr_play_options st;
+        char sbuf[1024];
+        char *sargv[40];
+        int sargc = 1;
+        char *t;
+        mr_play_options_default(&st);
+        assert(st.smoosh_style == MR_SMOOSH_SMEAR);
+        assert(mr_build_player_arguments(sbuf, sizeof(sbuf), &st, url, NULL, NULL));
+        assert(!strstr(sbuf, "--smoosh-"));
+        st.smoosh_style = MR_SMOOSH_CLEAN;
+        assert(mr_build_player_arguments(sbuf, sizeof(sbuf), &st, url, NULL, NULL));
+        assert(strstr(sbuf, " --smoosh-clean") && !strstr(sbuf, "--smoosh-deblock"));
+        st.smoosh_style = MR_SMOOSH_DEBLOCK;
+        assert(mr_build_iptv_arguments(sbuf, sizeof(sbuf), &st));
+        assert(strstr(sbuf, " --smoosh-deblock"));
+        for (t = strtok(sbuf, " \n"); t && sargc < 40; t = strtok(NULL, " \n"))
+            sargv[sargc++] = t;
+        mr_play_options_default(&st);
+        assert(mr_play_options_parse(&st, sargc, sargv, error, sizeof(error)));
+        assert(st.smoosh_style == MR_SMOOSH_DEBLOCK);
+    }
     assert(mr_build_player_arguments(args, sizeof(args), &o, url, NULL, NULL));
     assert(strstr(args, "--p96") && !strstr(args, "pistorm") &&
            !strstr(args, "--paula"));

@@ -314,6 +314,10 @@ static int append_playback_flags(char *out, size_t cap,
                          ? "--h264-speed=adaptive" : "--h264-speed=fast";
         if (!append_option(out, cap, mode)) return 0;
     }
+    if (o->smoosh_style == MR_SMOOSH_CLEAN &&
+        !append_option(out, cap, "--smoosh-clean")) return 0;
+    if (o->smoosh_style == MR_SMOOSH_DEBLOCK &&
+        !append_option(out, cap, "--smoosh-deblock")) return 0;
     /* Always explicit, like --throughput below: a GUI-launched session's
      * VQ choice should override mrplay.c's own MR_DV_SPEED_QUALITY default
      * in both directions, which a conditionally-omitted flag can't do -
@@ -618,6 +622,8 @@ int mr_play_options_parse(mr_play_options *o, int argc, char **argv,
         else if (!strcmp(arg, "--no-videocore")) o->no_videocore = 1;
         else if (!strcmp(arg, "--videocore")) o->no_videocore = 0;
         else if (!strcmp(arg, "--throughput")) o->throughput = 1;
+        else if (!strcmp(arg, "--smoosh-clean")) o->smoosh_style = MR_SMOOSH_CLEAN;
+        else if (!strcmp(arg, "--smoosh-deblock")) o->smoosh_style = MR_SMOOSH_DEBLOCK;
         else if (!strcmp(arg, "--no-throughput")) o->throughput = 0;
         else if (!strncmp(arg, "--skip-trigger=", 15)) {
             unsigned ms;
