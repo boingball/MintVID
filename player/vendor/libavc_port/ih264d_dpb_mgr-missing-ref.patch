@@ -1,0 +1,86 @@
+--- ih264d_dpb_mgr.c
++++ ih264d_dpb_mgr.c
+@@ -509,10 +509,12 @@
+             }
+             else
+             {
+-                UWORD32 i4_error_code;
+-                i4_error_code = ERROR_DBP_MANAGER_T;
+-
+-                return i4_error_code;
++                /* Nothing to release: the picture was dropped or lost. An
++                 * error would stop reference marking until the next IDR, and
++                 * the decoder then runs out of picture buffers. */
++                if(u4_lt_idx == (MAX_REF_BUFS + 1))
++                    return OK;
++                return ERROR_DBP_MANAGER_T;
+             }
+ 
+             if(u1_del_st)
+@@ -791,12 +793,17 @@
+             }
+             if(i == (ps_cur_slice->u1_initial_list_size[uc_lx]))
+             {
+-                UWORD32 i4_error_code;
+-                i4_error_code = ERROR_DBP_MANAGER_T;
+-                return i4_error_code;
++                /* The player dropped this picture (Smoosh), or the stream lost
++                 * it. Predict from the first one there is and keep reading:
++                 * returning here leaves the rest of the list unread, and the
++                 * slice header after it is then parsed as nonsense. */
++                if(!i)
++                    return ERROR_DBP_MANAGER_T;
++                i = 0;
+             }
++            else
++                u2_def_mod_flag |= (1 << i);
+ 
+-            u2_def_mod_flag |= (1 << i);
+             ps_dpb_mgr->ps_mod_dpb[uc_lx][modCount++] =
+                             ps_dpb_mgr->ps_init_dpb[uc_lx][i];
+             u2_pred_frame_num = i_temp; //update predictor to be the picNum just obtained
+@@ -1152,6 +1159,7 @@
+                             ih264d_free_ref_pic_mv_bufs(ps_dpb_mgr->pv_codec_handle,
+                                                         ps_next_dpb->u1_buf_id);
+                             ps_next_dpb->ps_pic_buf = NULL;
++                            ps_dpb_mgr->ps_dpb_st_head = NULL;
+                             ps_next_dpb = NULL;
+                         }
+                     }
+@@ -1381,6 +1389,36 @@
+             }
+         }
+     }
++    /* The list can still be full here: a dropped picture's own release commands
++     * never ran, and after enough drops frame_num wraps round to an older
++     * picture's, which the sliding window above takes for the first field of
++     * this one. Release the oldest. */
++    if(!u1_marked_lt && u1_insert_st_pic && !u1_fld_pic_flag
++                    && ps_dpb_mgr->u1_num_st_ref_bufs
++                    && ((ps_dpb_mgr->u1_num_st_ref_bufs
++                                    + ps_dpb_mgr->u1_num_lt_ref_bufs)
++                                    >= u1_numRef_frames_for_seq))
++    {
++        struct dpb_info_t *ps_newer = NULL;
++        ps_next_dpb = ps_dpb_mgr->ps_dpb_st_head;
++        for(i = 1; i < ps_dpb_mgr->u1_num_st_ref_bufs
++                        && ps_next_dpb->ps_prev_short; i++)
++        {
++            ps_newer = ps_next_dpb;
++            ps_next_dpb = ps_next_dpb->ps_prev_short;
++        }
++        if(ps_newer)
++            ps_newer->ps_prev_short = NULL;
++        else
++            ps_dpb_mgr->ps_dpb_st_head = NULL;
++        ps_dpb_mgr->u1_num_st_ref_bufs--;
++        ps_next_dpb->u1_used_as_ref = UNUSED_FOR_REF;
++        ps_next_dpb->s_top_field.u1_reference_info = UNUSED_FOR_REF;
++        ps_next_dpb->s_bot_field.u1_reference_info = UNUSED_FOR_REF;
++        ih264d_free_ref_pic_mv_bufs(ps_dpb_mgr->pv_codec_handle,
++                                    ps_next_dpb->u1_buf_id);
++        ps_next_dpb->ps_pic_buf = NULL;
++    }
+     if(!u1_marked_lt && u1_insert_st_pic)
+     {
+         ret = ih264d_insert_st_node(ps_dpb_mgr, ps_pic_buf, u1_buf_id,

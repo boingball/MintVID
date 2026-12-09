@@ -56,7 +56,8 @@ static void keep(decode_run *run, mr_decoder *dec)
                fr->data + (size_t)y * fr->stride, (size_t)fr->width * 3u);
 }
 
-/* 0 = full decode, 1 = keyframes, 2 = Smoosh, 3 = disposable B only. */
+/* 0 = full decode, 1 = keyframes, 2 = Smoosh, 3 = disposable B only,
+ * n > 3 = Smoosh keeping one picture in n. */
 static void decode_from(const char *path, mr_h264_speed_mode speed, int drop_mode,
                         uint64_t seek_us, decode_run *run)
 {
@@ -100,17 +101,21 @@ static void decode_from(const char *path, mr_h264_speed_mode speed, int drop_mod
         assert(!seek_us || pkt.has_pts);
         mr_h264_set_input_pts(&dec, 1, seek_us ? pkt.pts_us : (uint64_t)index * 1000u);
         mr_h264_set_drop_nonsync(&dec, drop_mode == 1 ||
-                                       (drop_mode == 2 && index % 3u != 0));
+                                       (drop_mode == 2 && index % 3u != 0) ||
+                                       (drop_mode > 3 &&
+                                        index % (unsigned)drop_mode != 0));
         mr_h264_set_drop_disposable(&dec, drop_mode == 3);
         index++;
         st = mr_decoder_decode(&dec, pkt.data, pkt.len);
         if (st == MR_SKIPPED) { run->skipped++; continue; }
         if (st == MR_EAGAIN) continue;
-        /* A P/B picture whose references Smoosh dropped may be refused by
-         * libavc outright (seen on B-frame streams, never on Baseline).
-         * mrplay logs it and carries on exactly like this; the keyframe
-         * checks below prove the decoder resynchronises afterwards. */
-        if (st == MR_EFORMAT && drop_mode == 2) { run->errors++; continue; }
+        /* Counted so that the checks can say how many: there must be none.
+         * libavc used to refuse every picture after the first dropped one on
+         * Twitch's streams, which left Smoosh showing only keyframes. */
+        if (st == MR_EFORMAT && (drop_mode == 2 || drop_mode > 3)) {
+            run->errors++;
+            continue;
+        }
         if (st != MR_OK) {
             fprintf(stderr, "%s: decode error %d at packet %lu (drop mode %d)\n",
                     path, (int)st, index - 1, drop_mode);
@@ -250,7 +255,7 @@ static void check_file(const char *path, int expect_keys, int baseline)
     /* Partial drops: real drops, keyframes heal exactly. Baseline (every
      * picture a P, the YouTube case) must never be refused at all. */
     assert(mosh.skipped > 0);
-    if (baseline) assert(mosh.errors == 0);
+    assert(mosh.errors == 0);
     assert(mosh.n + mosh.skipped + mosh.errors == full.n);
     for (i = 0; i < keys.n; i++) {
         const frame_copy *m = find(&mosh, keys.f[i].pts);
@@ -323,9 +328,32 @@ static void check_turbo_plus_low_delay(const char *path, int expect_keys)
     mr_demux_close(dx);
 }
 
+/* Every picture Smoosh keeps must decode, however many were dropped before it:
+ * 17 and more wrap the 4-bit frame_num round to a picture still held.
+ * Odd, so that the kept ones are not all B pictures, which Smoosh skips. */
+static void check_kept_pictures(const char *path)
+{
+    static const int keep_one_in[] = { 5, 7, 9, 17, 23 };
+    decode_run keys, mosh;
+    unsigned i;
+    decode(path, MR_H264_SPEED_QUALITY, 1, &keys);
+    for (i = 0; i < sizeof keep_one_in / sizeof keep_one_in[0]; i++) {
+        decode(path, MR_H264_SPEED_SMOOSH, keep_one_in[i], &mosh);
+        printf("%s: drop pattern %d: %d shown (%d keyframes), %d dropped, "
+               "%d refused\n", path, keep_one_in[i], mosh.n, keys.n,
+               mosh.skipped, mosh.errors);
+        assert(mosh.errors == 0);
+        assert(mosh.n > keys.n);
+        release(&mosh);
+    }
+    release(&keys);
+}
+
 int main(int argc, char **argv)
 {
     decode_run turbo;
+    check_kept_pictures("tests/assets/test_h264_refs_b0.ts");
+    check_kept_pictures("tests/assets/test_h264_refs_b3.ts");
     /* Baseline, no B-frames, keyframe every 12 of 36 frames: the YouTube
      * itag 18 shape Smoosh exists for. MP4 = AVCC input, TS = Annex-B. */
     check_file("tests/assets/test_h264_gop.mp4", 3, 1);

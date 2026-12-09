@@ -666,7 +666,7 @@ B pictures when playback falls behind. Turbo is the default.
 | **Fast** | Balanced plus bilinear rather than six-tap interpolation; keeps every frame. | Prefer this when avoiding deliberate frame skips matters more than maximum speed. |
 | **Turbo** | Fast policy plus B-frame skipping. | The default: extra speed while preserving the P-frame reference chain. |
 | **Turbo+** | Skips both P- and B-frames. | Last-resort keyframe/slideshow mode; not recommended for normal viewing. |
-| **Smoosh** | Turbo, plus P/B pictures that are already late are not decoded. | Streams with no B-frames, such as YouTube 360p. Motion smears until the next keyframe, but the video keeps moving and audio comes first. |
+| **Smoosh** | Turbo, plus P/B pictures that are already late are not decoded. | Twitch 160p on a 68060, and other small streams. The Twitch window's **060 fast** uses it unless VQ is Adaptive or Turbo+. Motion smears until the next keyframe, but the video keeps moving and audio comes first. |
 | **Adaptive** | Starts at Quality and steps down to Fast, Turbo, Smoosh and then keyframes only (Turbo+) when the CPU cannot keep up. Steps back up after a calm spell. If the first pictures are very slow, it also switches to mono, low-rate sound before playback starts. | When you do not want to choose, such as YouTube 360p on a 68060. |
 
 Balanced, Fast, Turbo, Turbo+ and Smoosh also disable deblocking on keyframes: leaving

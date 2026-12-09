@@ -104,6 +104,16 @@ ffmpeg -v error -f lavfi -i testsrc2=size=128x96:rate=12:duration=3 \
     -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 12 -keyint_min 12 \
     -sc_threshold 0 -crf 24 -movflags +faststart test_h264_gop.mp4 -y
 ffmpeg -v error -i test_h264_gop.mp4 -c copy -f mpegts test_h264_gop.ts -y
+# The shape of Twitch's streams: P pictures that name their references
+# (weighted prediction, three of them) with a 4-bit frame_num, without and
+# with B-pyramid release commands. A dropped picture is then missed by name.
+for bf in 0 3; do
+    ffmpeg -v error -f lavfi -i testsrc2=size=96x64:rate=30:duration=4 \
+        -vf "fade=t=in:d=2,fade=t=out:st=2:d=2" -c:v libx264 -preset slow \
+        -profile:v high -pix_fmt yuv420p -crf 26 -x264-params \
+        "ref=3:weightp=2:bframes=$bf:b-pyramid=normal:b-adapt=0:keyint=60:min-keyint=60:scenecut=0" \
+        -f mpegts test_h264_refs_b$bf.ts -y
+done
 # Matroska seek fixtures (tests/mr_mkv_seek_check.c): H.264 High with
 # B-frames and AAC, a keyframe every 37 frames (1.48 s) and ~1 s clusters, so
 # keyframes fall mid-cluster. The second copy is written to a pipe, which

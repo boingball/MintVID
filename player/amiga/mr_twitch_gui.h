@@ -31,7 +31,8 @@
 #define MR_TWITCH_PREFS "MintVID-Twitch"
 
 enum {
-    MR_TWITCH_Q_FAST = 0,   /* 160p, mono, low rate, Smoosh, AGA full screen */
+    MR_TWITCH_Q_FAST = 0,   /* 160p, mono, low rate, Smoosh unless VQ is
+                             * Adaptive or Turbo+, AGA full screen */
     MR_TWITCH_Q_360P,
     MR_TWITCH_Q_BEST,       /* up to 720p (a PiStorm's VideoCore)           */
     MR_TWITCH_Q_COUNT
@@ -99,7 +100,11 @@ static void mr_twitch_apply(mr_play_options *o, int quality)
             /* what played Twitch on a real A1200/060 (owner, 2026-12-07) */
             o->mono_audio = 1;
             o->audio_rate = MR_AUDIO_RATE_LOW;
-            o->h264_performance = MR_H264_PERF_SMOOSH;
+            /* Adaptive and Turbo+ also shed enough work for a 50 MHz 68060,
+             * so they stand. Anything above them cannot keep up here. */
+            if (o->h264_performance != MR_H264_PERF_ADAPTIVE &&
+                o->h264_performance != MR_H264_PERF_TURBO_PLUS)
+                o->h264_performance = MR_H264_PERF_SMOOSH;
             if (o->display == MR_DISPLAY_AGA_WINDOW ||
                 o->display == MR_DISPLAY_AGA_WINDOW_HALF)
                 o->display = MR_DISPLAY_AGA;
