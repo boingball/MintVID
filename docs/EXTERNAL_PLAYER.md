@@ -49,6 +49,13 @@ same order as in mrplay. It writes no `.t` or subtitle side files for a URL.
 Without `PROGDIR:mrberry` the browsers fall back to `mrplay --p96`. The
 video must still be H.264; YouTube's 360p format and most IPTV channels are.
 
+For a Twitch channel in the window display (`W=50`) with Chat ticked, the
+controllers add `--twitch-chat`. mrberry then reads the chat with MintVID's
+chat task (`amiga/chat_task.c`) and shows it in MintVID's chat window on the
+Workbench beside the picture (`pistorm/mrberry/amiga/mrb_chat.c`,
+`amiga/chat_window.c`). Emote words stay as text there. Full screen has no
+chat: the VideoCore picture covers the Workbench.
+
 ## Troubleshooting startup
 
 Both controllers read the player's terminal status file after it exits, so

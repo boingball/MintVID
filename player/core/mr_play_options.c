@@ -429,6 +429,11 @@ int mr_build_external_player_arguments(char *out, size_t cap,
     /* berryvp.library's P96 window at half the screen size. */
     if (o && o->display == MR_DISPLAY_PISTORM_WINDOW &&
         !append_option(out, cap, "W=50")) return 0;
+    /* Twitch chat goes in a window beside it; full screen covers the
+     * Workbench, so only the window gets it. */
+    if (o && o->display == MR_DISPLAY_PISTORM_WINDOW && o->twitch_chat &&
+        strstr(path, "twitch.tv/") &&
+        !append_option(out, cap, "--twitch-chat")) return 0;
     return append_text(out, cap, "\n");
 }
 
