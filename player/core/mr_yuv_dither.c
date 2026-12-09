@@ -113,6 +113,24 @@ uint8_t mr_yuv_dither_q6_tab[16 * Q6_SUMS * 4]
     __asm__("mr_yuv_dither_q6_tab");
 static int g_q6_depth = 0;          /* depth the tables hold, 0 = none */
 
+/* The kernel adds a per-lane offset (<< 8) to the luma term and indexes from
+ * a base entry. With per-threshold tables the offset picks the threshold's
+ * 793-entry slice of mr_yuv_dither_q6_tab: 50 KB in all, and every four rows
+ * touch all 16 slices, twice a 68060's 8 KB data cache.
+ *
+ * The 6x6x6 palette (depth 8) uses one dither step for all three channels,
+ * so the offset can be the step itself and one table of 3.5 KB serves every
+ * threshold: clip(clip(s) + d) and clip(s + d) quantise alike for every s,
+ * because the step never reaches a quantiser boundary from the clipped ends
+ * (checked for every s and threshold). Depths 4 and 5 use different steps per
+ * channel and keep the per-threshold tables. */
+#define Q6_FLAT_MIN (-300)
+#define Q6_FLAT_COUNT 900
+uint8_t mr_yuv_dither_q6_flat[Q6_FLAT_COUNT * 4]
+    __asm__("mr_yuv_dither_q6_flat");
+int32_t mr_yuv_dither_q6_lane[16] __asm__("mr_yuv_dither_q6_lane");
+const uint8_t *mr_yuv_dither_q6_base __asm__("mr_yuv_dither_q6_base");
+
 static void build_q6_tables(void)
 {
     int i, t, s;
@@ -135,6 +153,25 @@ static void build_q6_tables(void)
             e[2] = lut_b[t][c];
             e[3] = 0;
         }
+    if (dither_lut_depth == 8) {
+        /* Threshold 8 has a zero step: its LUT is the plain quantiser. */
+        for (s = 0; s < Q6_FLAT_COUNT; s++) {
+            uint8_t *e = &mr_yuv_dither_q6_flat[s * 4];
+            unsigned c = clip8(s + Q6_FLAT_MIN);
+            e[0] = lut_r[8][c];
+            e[1] = lut_g[8][c];
+            e[2] = lut_b[8][c];
+            e[3] = 0;
+        }
+        for (t = 0; t < 16; t++)
+            mr_yuv_dither_q6_lane[t] = (int32_t)
+                ((t - 8) * (255 / (6 - 1)) / 16) * 256;
+        mr_yuv_dither_q6_base = &mr_yuv_dither_q6_flat[-Q6_FLAT_MIN * 4];
+    } else {
+        for (t = 0; t < 16; t++)
+            mr_yuv_dither_q6_lane[t] = (int32_t)(t * Q6_SUMS) * 256;
+        mr_yuv_dither_q6_base = &mr_yuv_dither_q6_tab[258 * 4];
+    }
     g_q6_depth = dither_lut_depth;
 }
 #endif
