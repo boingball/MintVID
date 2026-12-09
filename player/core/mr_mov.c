@@ -506,7 +506,7 @@ static void parse_trak(mr_mov *m, const uint8_t *trak, uint32_t trak_sz)
     }
 }
 
-static mr_status parse_moov(mr_mov *m, const uint8_t *moov, uint32_t sz)
+static void parse_tracks(mr_mov *m, const uint8_t *moov, uint32_t sz)
 {
     /* iterate every trak in moov */
     const uint8_t *p = moov, *end = moov + sz;
@@ -517,7 +517,18 @@ static mr_status parse_moov(mr_mov *m, const uint8_t *moov, uint32_t sz)
         parse_trak(m, trak, tsz);
         p = trak + tsz;                         /* advance past this trak   */
     }
+}
 
+mr_status mr_mov_open_header(mr_mov *m, const uint8_t *moov, uint32_t len)
+{
+    memset(m, 0, sizeof *m);
+    parse_tracks(m, moov, len);
+    return m->video.valid ? MR_OK : MR_EFORMAT;
+}
+
+static mr_status parse_moov(mr_mov *m, const uint8_t *moov, uint32_t sz)
+{
+    parse_tracks(m, moov, sz);
     if (!m->video.valid || !m->samples) return MR_EFORMAT;
 
     /* Deliver by presentation time so audio and video arrive finely

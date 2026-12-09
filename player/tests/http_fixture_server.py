@@ -6,6 +6,7 @@ import http.server
 import pathlib
 import ssl
 import threading
+import time
 import urllib.parse
 
 
@@ -30,6 +31,9 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
 
     def _route(self):
         path = urllib.parse.urlsplit(self.path).path
+        jitter = path.startswith("/jitter/")
+        if jitter:
+            path = path[len("/jitter"):]
         chunked = False
         head_length = False
         streaming = False
@@ -55,7 +59,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             # forces the byte-range resume path that moov-at-end files rely on.
             drop = True
             path = path[len("/drop"):]
-        return path, chunked, head_length, streaming, drop
+        return path, chunked, head_length, streaming, drop, jitter
 
     def _candidate(self, path):
         if not path.startswith("/media/"):
@@ -74,10 +78,11 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         self._record_headers()
-        path, _chunked, _head_length, streaming, _drop = self._route()
+        path, _chunked, _head_length, streaming, _drop, jitter = self._route()
         if path.startswith("/redirect/"):
             self.send_response(302)
-            self.send_header("Location", "/media/" + path[len("/redirect/"):])
+            location = "/media/" + path[len("/redirect/"):]
+            self.send_header("Location", "/jitter" + location if jitter else location)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -130,7 +135,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._record_headers()
-        path, chunked, head_length, streaming, drop = self._route()
+        path, chunked, head_length, streaming, drop, jitter = self._route()
         if (path.endswith("/no-zero-range.ts") and
                 self.headers.get("Range") == "bytes=0-"):
             self.send_error(403)
@@ -149,6 +154,8 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 location = "/chunked" + location
             elif drop:
                 location = "/drop" + location
+            if jitter:
+                location = "/jitter" + location
             self.send_response(302)
             self.send_header("Location", location)
             self.send_header("Content-Length", "0")
@@ -207,18 +214,25 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
+        if candidate.name == self.server.stall_file:
+            self.wfile.flush()
+            time.sleep(self.server.stall_seconds)
+
         # A /drop/ response advertises the full length but only ever writes up
         # to drop_cap bytes before the Connection: close closes the socket,
         # forcing the client to resume with a fresh Range from where it stopped.
         sendable = min(length, self.server.drop_cap) if drop else length
+        block_size = 4096 if jitter else 8191 if chunked else 64 * 1024
+        delays = (0.01, 0.04, 0.02, 0.09)
         with candidate.open("rb") as source:
             source.seek(start)
             remaining = sendable
             while remaining:
-                block = source.read(min(8191 if chunked else 64 * 1024,
-                                        remaining))
+                block = source.read(min(block_size, remaining))
                 if not block:
                     break
+                if jitter:
+                    time.sleep(delays[((sendable - remaining) // block_size) % len(delays)])
                 try:
                     if chunked:
                         self.wfile.write(
@@ -271,6 +285,9 @@ def main():
     parser.add_argument("--drop-cap", type=int, default=16384,
                         help="max body bytes a /drop/ response sends before "
                              "closing, forcing a byte-range resume")
+    parser.add_argument("--stall-file", help="pause after headers for this file basename")
+    parser.add_argument("--stall-seconds", type=float, default=15.0)
+    parser.add_argument("--live-segments", type=int, default=6)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -284,9 +301,11 @@ def main():
                          if args.header_log else None)
     server.header_lock = threading.Lock()
     server.drop_cap = args.drop_cap
+    server.stall_file = args.stall_file
+    server.stall_seconds = args.stall_seconds
     # Live HLS playlist state: total segments to publish, sliding-window size,
     # and the poll counter that advances the window on each GET.
-    server.live_total = 6
+    server.live_total = args.live_segments
     server.live_window = 3
     server.live_poll = 0
     server.live_lock = threading.Lock()

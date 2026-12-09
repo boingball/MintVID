@@ -1,4 +1,5 @@
 #include "../core/mr_http.h"
+#include "../core/mr_alloc.h"
 #include "../core/mr_source.h"
 
 #include <assert.h>
@@ -18,6 +19,43 @@ int main(int argc, char **argv)
     mr_http_options options;
     mr_source *source;
     FILE *file;
+
+    if (argc == 3 || (argc == 4 && !strcmp(argv[3], "--buffered"))) {
+        unsigned char local[4096], remote[4096];
+        char *buffer = NULL;
+        size_t offset = 0, count, length;
+
+        assert(mr_http_options_init(&options, NULL, NULL));
+        source = NULL;
+        if (argc == 4) {
+            assert(mr_http_fetch_text_direct(argv[1], &options, &buffer,
+                                             &length, FAST_BUFFER_BYTES));
+        } else {
+            options.preload_small = 1;
+            source = mr_source_open_ex(argv[1], &options);
+            assert(source && mr_source_is_memory_cached(source));
+            length = mr_source_length(source);
+        }
+        file = fopen(argv[2], "rb");
+        assert(file);
+        while ((count = fread(local, 1, sizeof local, file)) != 0) {
+            assert(count <= length - offset);
+            if (buffer) {
+                assert(!memcmp(local, buffer + offset, count));
+            } else {
+                assert(mr_source_read_at(source, offset, remote, count));
+                assert(!memcmp(local, remote, count));
+            }
+            offset += count;
+        }
+        assert(feof(file) && !ferror(file));
+        assert(offset == length);
+        fclose(file);
+        mr_source_close(source);
+        mr_free(buffer);
+        puts("HTTP recovery matches the local file");
+        return 0;
+    }
 
     if (argc == 2) {
         assert(mr_http_options_init(&options, NULL, NULL));

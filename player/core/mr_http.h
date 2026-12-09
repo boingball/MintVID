@@ -45,6 +45,8 @@ typedef struct mr_http_options {
      * HLS segment lookahead. HLS allocates only the fetched segments, never
      * this full amount up front. Zero keeps the legacy one-segment hint. */
     size_t source_buffer_bytes;
+    /* Cache a finite direct HTTP object of up to 512 KiB before playback. */
+    int preload_small;
     /* Fetch a seekable HTTP file in ranged requests of this many bytes
      * instead of one open-ended response. googlevideo throttles one long
      * response to about playback speed when the URL's n= challenge is not
@@ -178,6 +180,8 @@ unsigned long mr_http_progress_read(char *out, size_t cap);
  * for the network timeout before it can begin normal teardown. */
 typedef int (*mr_http_service_fn)(void *opaque);
 void mr_http_set_service(mr_http_service_fn fn, void *opaque);
+/* Task-aware cancellation probe, retained while playback services shut down. */
+void mr_http_set_cancel_probe(mr_http_service_fn fn);
 
 /* Cumulative cost of the complete-body fetches (playlists, HLS segments) this
  * process has made, split by phase, in milliseconds of wall time. tls13 counts
@@ -191,6 +195,7 @@ typedef struct mr_http_timing {
     unsigned long fetches, fetch_ms, max_fetch_ms;
     unsigned long connects, dns_ms, dns_cached, tcp_ms, tcp_retries;
     unsigned long tls_handshakes, tls_ms, tls_resumed, tls13;
+    unsigned long kept;         /* fetches on the connection of the one before */
     unsigned long header_ms, body_ms;
 } mr_http_timing;
 void mr_http_timing_get(mr_http_timing *out);

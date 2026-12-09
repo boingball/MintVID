@@ -1,0 +1,43 @@
+--- ih264d_api.c
++++ ih264d_api.c
+@@ -1797,4 +1797,5 @@
+-    size = 8 * MAX_REF_BUFS * sizeof(struct pic_buffer_t);
++    /* Two lists with 2 * MAX_REF_BUFS slots each (see ih264d_init_decoder). */
++    size = 4 * MAX_REF_BUFS * sizeof(struct pic_buffer_t);
+     pv_buf = pf_aligned_alloc(pv_mem_ctxt, 128, size);
+     RETURN_IF((NULL == pv_buf), IV_FAIL);
+     memset(pv_buf, 0, size);
+@@ -2340,28 +2340,9 @@
+             if(ps_pic_buf == NULL)
+             {
+-                UWORD32 display_queued = 0;
+-
+-                /* check if any buffer was given for display which is not returned yet */
+-                for(i = 0; i < (MAX_DISP_BUFS_NEW); i++)
+-                {
+-                    if(0 != ps_dec->u4_disp_buf_mapping[i])
+-                    {
+-                        display_queued = 1;
+-                        break;
+-                    }
+-                }
+-                /* If some buffer is queued for display, then codec has to singal an error and wait
+-                 for that buffer to be returned.
+-                 If nothing is queued for display then codec has ownership of all display buffers
+-                 and it can reuse any of the existing buffers and continue decoding */
+-
+-                if(1 == display_queued)
+-                {
+-                    /* If something is queued for display wait for that buffer to be returned */
+-                    ps_dec_op->u4_error_code = IVD_DEC_REF_BUF_NULL;
+-                    ps_dec_op->u4_error_code |= (1
+-                                    << IVD_UNSUPPORTEDPARAM);
+-                    return (IV_FAIL);
+-                }
++                /* No display slot can become free inside this synchronous
++                 * call. Return control without evicting a reference. */
++                ps_dec_op->u4_error_code = IVD_DEC_REF_BUF_NULL;
++                ps_dec_op->u4_error_code |= (1 << IVD_UNSUPPORTEDPARAM);
++                return (IV_FAIL);
+             }
+             else

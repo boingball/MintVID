@@ -8,6 +8,7 @@
  * the current display backends.
  */
 #include "mr_h264.h"
+#include "mr_avc.h"
 #include "mr_yuv.h"
 
 #include "ih264_typedefs.h"
@@ -49,6 +50,7 @@ typedef struct {
     iv_obj_t *handle;
     uint8_t  *packet;
     uint32_t  packet_cap;
+    size_t    allocation_failed;
     uint8_t  *out[3];
     uint32_t  out_size[3];
     uint32_t  out_count;
@@ -72,6 +74,8 @@ typedef struct {
      * parameter set is dropped here, before libavc ever sees it - see
      * mr_h264_set_drop_nonsync(). */
     int       drop_nonsync;
+    int       drop_disposable;
+    int       disposable_safe;
     /* The frame-skip mode mr_h264_set_speed_mode() last selected for the
      * current H.264 performance setting (IVD_SKIP_NONE/B/PB - Quality/
      * Balanced/Fast ask for NONE, Turbo for B, Turbo+ for PB).
@@ -79,6 +83,17 @@ typedef struct {
      * and back, so de-escalating restores whatever the chosen performance
      * mode actually asked for rather than always falling back to NONE. */
     IVD_FRAME_SKIP_MODE_T base_skip_mode;
+    mr_h264_speed_mode speed_mode;      /* reapplied by h264_recover()      */
+    int       speed_set;
+    int       dynamic_skip;
+    int       await_sync;               /* drop pictures until a keyframe   */
+    /* In-band parameter sets that replaced the original ones, as an avcC
+     * record, or NULL while dec->config still applies. */
+    uint8_t  *config;
+    uint32_t  config_len;
+    unsigned  src_width, src_height;    /* visible size from the SPS, or 0  */
+    int       resized;                  /* scale output to dec->width/height */
+    uint8_t  *scaled;
     /* IVD_DECODE_FRAME_OUT (low delay) under Turbo+, else display order.
      * libavc sizes its display delay from this at the first picture only,
      * so it follows the speed mode chosen at open and never changes with
@@ -144,7 +159,7 @@ static void h264_diag_checkpoint(h264_state *s, const char *phase,
                                  IV_API_CALL_STATUS_T ret)
 {
     BPTR fh;
-    char buf[320];
+    char buf[384];
     int n;
     ULONG fast;
     unsigned long elapsed_us;
@@ -164,7 +179,7 @@ static void h264_diag_checkpoint(h264_state *s, const char *phase,
         n = snprintf(buf, sizeof buf,
                      "au=%lu %s off=%lu rem=%lu ts=%lu res=%dx%d "
                      "fast=%lu elapsed=%lu us consumed=%lu output=%lu out-ts=%lu "
-                     "decoded=%lu error=%08lx ret=%d\n",
+                     "decoded=%lu error=%08lx ret=%d slot=%lu pool=%lu held=%d\n",
                      (unsigned long)s->diag_au_idx, phase,
                      (unsigned long)off, (unsigned long)remaining,
                      (unsigned long)au_ts, s->diag_width, s->diag_height,
@@ -174,15 +189,19 @@ static void h264_diag_checkpoint(h264_state *s, const char *phase,
                      (unsigned long)out->s_ivd_video_decode_op_t.u4_ts,
                      (unsigned long)out->s_ivd_video_decode_op_t.u4_frame_decoded_flag,
                      (unsigned long)out->s_ivd_video_decode_op_t.u4_error_code,
-                     (int)ret);
+                     (int)ret,
+                     (unsigned long)out->s_ivd_video_decode_op_t.u4_disp_buf_id,
+                     (unsigned long)s->disp_count, s->held_disp_valid);
     } else {
         n = snprintf(buf, sizeof buf,
                      "au=%lu %s off=%lu rem=%lu ts=%lu res=%dx%d "
-                     "fast=%lu elapsed=%lu us\n",
+                     "fast=%lu elapsed=%lu us input-pts=%lu ms pool=%lu held=%d\n",
                      (unsigned long)s->diag_au_idx, phase,
                      (unsigned long)off, (unsigned long)remaining,
                      (unsigned long)au_ts, s->diag_width, s->diag_height,
-                     (unsigned long)fast, elapsed_us);
+                     (unsigned long)fast, elapsed_us,
+                     (unsigned long)(s->pending_input_pts_us / 1000),
+                     (unsigned long)s->disp_count, s->held_disp_valid);
     }
     if (n > 0) {
         LONG bytes = n < (int)sizeof buf ? (LONG)n : (LONG)(sizeof buf - 1);
@@ -259,6 +278,7 @@ static void *h264_aligned_alloc(void *context, WORD32 alignment, WORD32 size)
     if (total < (size_t)size) return NULL;
     raw = malloc(total);
     if (!raw) {
+        s->allocation_failed = total;
 #if defined(AMIGA_M68K) && !defined(MR_HOST_BUILD)
         h264_diag_allocfail(s, alignment, size);
 #else
@@ -336,6 +356,15 @@ static mr_status avcc_config_to_annexb(h264_state *s,
     }
     if (p >= cfg_len) return MR_EFORMAT;
     count = cfg[p++];
+    if ((cfg[5] & 0x1fu) == 1 && count == 1) {
+        mr_h264_sps sps;
+        /* A missing field can affect paired-picture handling. With POC type
+         * 0, picture order for later pictures uses the previous reference
+         * picture rather than an omitted non-reference B picture. */
+        s->disposable_safe =
+            mr_h264_sps_parse(cfg + 8, mr_rb16(cfg + 6), &sps) == MR_OK &&
+            sps.frame_mbs_only && sps.pic_order_cnt_type == 0;
+    }
     for (i = 0; i < count; i++) {
         uint32_t n;
         mr_status st;
@@ -359,7 +388,7 @@ static uint32_t read_nal_size(const uint8_t *p, unsigned bytes)
     return n;
 }
 
-/* Minimal RBSP bit reader for the first two slice-header fields. Skips
+/* Minimal RBSP bit reader for the first few slice-header fields. Skips
  * emulation-prevention bytes (00 00 03) the same way a real parser does,
  * although first_mb_in_slice/slice_type almost never contain one. */
 typedef struct {
@@ -401,6 +430,80 @@ static long rbsp_ue(h264_rbsp_reader *r)
         v = (v << 1) | (unsigned long)b;
     }
     return (long)(((1ul << zeros) - 1ul) + v);
+}
+
+enum mr_h264_sample_kind mr_h264_classify_sample(const mr_decoder *dec,
+                                                 const uint8_t *data,
+                                                 uint32_t len, int annexb)
+{
+    const h264_state *s;
+    unsigned nls;
+    uint32_t p = 0;
+    enum mr_h264_sample_kind picture = MR_H264_SAMPLE_KEEP;
+    long last_mb = -1, picture_pps = -1;
+    int seen_aud = 0;
+
+    if (annexb || !dec || dec->codec != &mr_codec_h264 || !dec->priv || !data)
+        return MR_H264_SAMPLE_KEEP;
+    s = (const h264_state *)dec->priv;
+    if (!s->disposable_safe) return MR_H264_SAMPLE_KEEP;
+    nls = s->nal_length_size;
+    if (nls < 1 || nls > 4) return MR_H264_SAMPLE_KEEP;
+    while (p < len) {
+        uint32_t n;
+        uint8_t header;
+        unsigned type;
+        if (len - p < nls) return MR_H264_SAMPLE_KEEP;
+        n = read_nal_size(data + p, nls);
+        p += nls;
+        if (!n || n > len - p) return MR_H264_SAMPLE_KEEP;
+        header = data[p];
+        if (header & 0x80) return MR_H264_SAMPLE_KEEP;
+        type = header & 0x1f;
+        switch (type) {
+        case 1: case 5: {
+            h264_rbsp_reader r = {0};
+            enum mr_h264_sample_kind kind;
+            long first_mb, slice, pps;
+            if (n < 2) return MR_H264_SAMPLE_KEEP;
+            if (type == 1 && (header & 0x60)) return MR_H264_SAMPLE_KEEP;
+            if (type == 5 && !(header & 0x60)) return MR_H264_SAMPLE_KEEP;
+            r.p = data + p + 1;
+            r.len = n - 1;
+            first_mb = rbsp_ue(&r);
+            slice = rbsp_ue(&r);
+            pps = rbsp_ue(&r);
+            if (first_mb < 0 || slice < 0 || slice > 9 || pps < 0 || pps > 255)
+                return MR_H264_SAMPLE_KEEP;
+            /* Preserve non-reference P and intra pictures too. Restrict
+             * skipping to ordinary B pictures with ordered slices. */
+            if (type == 1 && slice % 5 == 1) kind = MR_H264_SAMPLE_DISPOSABLE;
+            else if (type == 5 && slice % 5 == 2) kind = MR_H264_SAMPLE_IDR;
+            else return MR_H264_SAMPLE_KEEP;
+            if (last_mb < 0) {
+                if (first_mb != 0) return MR_H264_SAMPLE_KEEP;
+                picture = kind;
+                picture_pps = pps;
+            } else if (first_mb <= last_mb || pps != picture_pps || kind != picture) {
+                return MR_H264_SAMPLE_KEEP;
+            }
+            last_mb = first_mb;
+            break;
+        }
+        case 6: case 7: case 8:
+            return MR_H264_SAMPLE_KEEP;
+        case 9:
+            if (seen_aud || last_mb >= 0) return MR_H264_SAMPLE_KEEP;
+            seen_aud = 1;
+            break;
+        case 12:
+            break;
+        default:
+            return MR_H264_SAMPLE_KEEP;
+        }
+        p += n;
+    }
+    return picture;
 }
 
 /* Classifies one NAL for Smoosh: 2 = keyframe/parameter set (never drop),
@@ -493,6 +596,10 @@ static mr_status avcc_sample_to_annexb(h264_state *s,
         n = read_nal_size(data + p, nls);
         p += nls;
         if (!n || n > len - p) return MR_EFORMAT;
+        /* In-band parameter sets can change the picture structure from the
+         * original configuration. Decode normally until the next reset. */
+        if (s->disposable_safe && ((data[p] & 0x1f) == 7 || (data[p] & 0x1f) == 8))
+            s->disposable_safe = 0;
 #ifdef MR_H264_DEBUG
         fprintf(stderr, " nal=%u type=%u", (unsigned)n,
                 (unsigned)(data[p] & 0x1f));
@@ -644,16 +751,63 @@ static IV_API_CALL_STATUS_T decode_annexb(h264_state *s, uint32_t ts,
     return ih264d_api_function(s->handle, &in, out);
 }
 
+static void scale_plane(uint8_t *dst, int dw, int dh,
+                        const uint8_t *src, int sw, int sh, int stride,
+                        uint16_t *columns)
+{
+    int x, y;
+    for (x = 0; x < dw; ++x) columns[x] = (uint16_t)((uint32_t)x * sw / dw);
+    for (y = 0; y < dh; ++y) {
+        const uint8_t *row = src + (size_t)((uint32_t)y * sh / dh) * stride;
+        for (x = 0; x < dw; ++x) *dst++ = row[columns[x]];
+    }
+}
+
+/* The display and the picture queue keep the size the stream opened with. */
+static int scale_picture(mr_decoder *dec, iv_yuv_buf_t *f)
+{
+    h264_state *s = (h264_state *)dec->priv;
+    int w = dec->width, h = dec->height;
+    int cw = (w + 1) / 2, ch = (h + 1) / 2;
+    int sw = (int)f->u4_y_wd, sh = (int)f->u4_y_ht;
+    size_t luma = (size_t)w * h, chroma = (size_t)cw * ch;
+    uint16_t *columns;
+    uint8_t *y, *u, *v;
+    if (!s->scaled) {
+        s->scaled = (uint8_t *)malloc((size_t)w * sizeof *columns +
+                                      luma + 2 * chroma);
+        if (!s->scaled) return 0;
+    }
+    columns = (uint16_t *)(void *)s->scaled;
+    y = s->scaled + (size_t)w * sizeof *columns;
+    u = y + luma;
+    v = u + chroma;
+    scale_plane(y, w, h, f->pv_y_buf, sw, sh, (int)f->u4_y_strd, columns);
+    if (s->service) s->service(s->service_opaque);
+    scale_plane(u, cw, ch, f->pv_u_buf, (sw + 1) / 2, (sh + 1) / 2,
+                (int)f->u4_u_strd, columns);
+    scale_plane(v, cw, ch, f->pv_v_buf, (sw + 1) / 2, (sh + 1) / 2,
+                (int)f->u4_v_strd, columns);
+    f->pv_y_buf = y; f->pv_u_buf = u; f->pv_v_buf = v;
+    f->u4_y_strd = f->u4_y_wd = (UWORD32)w;
+    f->u4_u_strd = f->u4_v_strd = (UWORD32)cw;
+    f->u4_y_ht = (UWORD32)h;
+    return 1;
+}
+
 static mr_status emit_rgb(mr_decoder *dec,
                           const ivd_video_decode_op_t *base)
 {
     h264_state *s = (h264_state *)dec->priv;
-    const iv_yuv_buf_t *f = &base->s_disp_frm_buf;
-    const uint8_t *yp = (const uint8_t *)f->pv_y_buf;
-    const uint8_t *up = (const uint8_t *)f->pv_u_buf;
-    const uint8_t *vp = (const uint8_t *)f->pv_v_buf;
+    iv_yuv_buf_t picture = base->s_disp_frm_buf;
+    const iv_yuv_buf_t *f = &picture;
+    const uint8_t *yp, *up, *vp;
     int width = dec->width, height = dec->height;
-    if (!yp || !up || !vp) return MR_ERR;
+    if (!f->pv_y_buf || !f->pv_u_buf || !f->pv_v_buf) return MR_ERR;
+    if (s->resized && !scale_picture(dec, &picture)) return MR_ENOMEM;
+    yp = (const uint8_t *)f->pv_y_buf;
+    up = (const uint8_t *)f->pv_u_buf;
+    vp = (const uint8_t *)f->pv_v_buf;
 #if defined(AMIGA_M68K) && !defined(MR_HOST_BUILD)
     if (!s->pipeline_rgb_done) h264_pipeline_checkpoint(s, "rgb-enter");
 #endif
@@ -729,9 +883,12 @@ static mr_status emit_rgb(mr_decoder *dec,
 
 static void h264_close(mr_decoder *dec);
 
-static mr_status h264_open(mr_decoder *dec)
+static mr_status h264_open_config(mr_decoder *dec, const uint8_t *config,
+                                  uint32_t config_len)
 {
     h264_state *s;
+    const char *stage = "create";
+    unsigned long libavc_error = 0;
     ih264d_create_ip_t create_in;
     ih264d_create_op_t create_out;
     ih264d_video_decode_op_t decode_out;
@@ -742,7 +899,7 @@ static mr_status h264_open(mr_decoder *dec)
     uint32_t cfg_len, off;
     uint32_t i;
 
-    if (!dec->config || dec->config_len < 7) return MR_EFORMAT;
+    if (!config || config_len < 7) return MR_EFORMAT;
     s = (h264_state *)calloc(1, sizeof *s);
     if (!s) return MR_ENOMEM;
     dec->priv = s;
@@ -774,8 +931,10 @@ static mr_status h264_open(mr_decoder *dec)
     create_in.s_ivd_create_ip_t.pf_aligned_free = h264_aligned_free;
     create_in.s_ivd_create_ip_t.pv_mem_ctxt = s;
     create_out.s_ivd_create_op_t.u4_size = sizeof create_out;
-    if (ih264d_api_function(NULL, &create_in, &create_out) != IV_SUCCESS)
+    if (ih264d_api_function(NULL, &create_in, &create_out) != IV_SUCCESS) {
+        libavc_error = create_out.s_ivd_create_op_t.u4_error_code;
         goto bad_format;
+    }
     s->handle = (iv_obj_t *)create_out.s_ivd_create_op_t.pv_handle;
     s->handle->pv_fxns = (void *)&ih264d_api_function;
     s->handle->u4_size = sizeof *s->handle;
@@ -788,14 +947,19 @@ static mr_status h264_open(mr_decoder *dec)
         (IVD_CONTROL_API_COMMAND_TYPE_T)IH264D_CMD_CTL_SET_NUM_CORES;
     cores_in.u4_num_cores = 1;
     cores_out.u4_size = sizeof cores_out;
+    stage = "configure one core";
     if (ih264d_api_function(s->handle, &cores_in, &cores_out) != IV_SUCCESS)
         goto bad_format;
 
+    stage = "read AVC configuration";
     if (set_decode_mode(s, IVD_DECODE_HEADER, IVD_SKIP_NONE) != IV_SUCCESS)
         goto bad_format;
-    if (avcc_config_to_annexb(s, dec->config, dec->config_len,
-                              &cfg_len) != MR_OK)
-        goto bad_format;
+    {
+        mr_status st = avcc_config_to_annexb(s, config, config_len,
+                                             &cfg_len);
+        if (st == MR_ENOMEM) goto no_memory;
+        if (st != MR_OK) goto bad_format;
+    }
 
     /* Header mode can consume one NAL at a time.  Continue until every SPS
      * and PPS from avcC has been offered, requiring forward progress. */
@@ -807,6 +971,7 @@ static mr_status h264_open(mr_decoder *dec)
             decode_out.s_ivd_video_decode_op_t.u4_num_bytes_consumed;
         if (!used || used > cfg_len - off) {
             if (ret == IV_SUCCESS) break;
+            libavc_error = decode_out.s_ivd_video_decode_op_t.u4_error_code;
             goto bad_format;
         }
         off += used;
@@ -818,21 +983,29 @@ static mr_status h264_open(mr_decoder *dec)
     info_in.e_cmd = IVD_CMD_VIDEO_CTL;
     info_in.e_sub_cmd = IVD_CMD_CTL_GETBUFINFO;
     info_out.u4_size = sizeof info_out;
-    if (ih264d_api_function(s->handle, &info_in, &info_out) != IV_SUCCESS)
+    stage = "size output buffers";
+    if (ih264d_api_function(s->handle, &info_in, &info_out) != IV_SUCCESS) {
+        libavc_error = info_out.u4_error_code;
         goto bad_format;
+    }
     if (info_out.u4_min_num_out_bufs < 3) goto bad_format;
     s->out_count = 3;
     for (i = 0; i < 3; i++) {
         s->out_size[i] = info_out.u4_min_out_buf_size[i];
         if (!s->out_size[i]) goto bad_format;
         s->out[i] = (uint8_t *)malloc(s->out_size[i]);
-        if (!s->out[i]) goto no_memory;
+        if (!s->out[i]) {
+            s->allocation_failed = s->out_size[i];
+            goto no_memory;
+        }
     }
     {
+        stage = "allocate reference and display buffers";
         mr_status display_status = setup_display_buffers(s, &info_out);
         if (display_status == MR_ENOMEM) goto no_memory;
         if (display_status != MR_OK) goto bad_format;
     }
+    stage = "configure picture decoding";
     if (set_decode_mode(s, IVD_DECODE_FRAME, IVD_SKIP_NONE) != IV_SUCCESS)
         goto bad_format;
 
@@ -841,16 +1014,150 @@ static mr_status h264_open(mr_decoder *dec)
     dec->frame.fmt = MR_PIX_RGB24;
     dec->frame.stride = dec->width * 3;
     dec->frame.data = NULL; /* allocated lazily by emit_rgb() */
+    {
+        const uint8_t *nal;
+        uint32_t nal_len;
+        mr_h264_sps sps;
+        if (mr_avcc_first_sps(config, config_len, &nal, &nal_len) == MR_OK &&
+            mr_h264_sps_parse(nal, nal_len, &sps) == MR_OK) {
+            s->src_width = sps.width;
+            s->src_height = sps.height;
+        }
+    }
     dec->frame.dirty_y0 = 0;
     dec->frame.dirty_y1 = 0;
     return MR_OK;
 
 no_memory:
+    printf("H.264 startup out of memory during %s (allocation=%lu bytes)\n",
+           stage, (unsigned long)s->allocation_failed);
     h264_close(dec);
     return MR_ENOMEM;
 bad_format:
+    if (s->allocation_failed) goto no_memory;
+    printf("H.264 startup failed during %s (libavc error=0x%lx)\n",
+           stage, libavc_error);
     h264_close(dec);
     return MR_EFORMAT;
+}
+
+static mr_status h264_open(mr_decoder *dec)
+{
+    return h264_open_config(dec, dec->config, dec->config_len);
+}
+
+/* Start a fresh libavc decoder with the same settings and resume at the next
+ * keyframe. Needed in two cases, both of which otherwise leave the picture
+ * frozen with the audio running:
+ * - after damaged input libavc can run out of picture buffers, and then
+ *   refuses every later picture without reading it;
+ * - the sequence parameters change, as when a Twitch ad ends. config is then the
+ *   new avcC record, whose ownership passes here. NULL keeps the current one. */
+static mr_status h264_recover(mr_decoder *dec, uint8_t *config,
+                              uint32_t config_len)
+{
+    h264_state old = *(h264_state *)dec->priv;
+    h264_state *s;
+    mr_status st;
+    if (config) {
+        free(old.config);
+    } else {
+        config = old.config;
+        config_len = old.config_len;
+    }
+    ((h264_state *)dec->priv)->config = NULL;
+    h264_close(dec);
+    st = config ? h264_open_config(dec, config, config_len) : h264_open(dec);
+    if (st != MR_OK) {
+        free(config);
+        return st;
+    }
+    s = (h264_state *)dec->priv;
+    s->config = config;
+    s->config_len = config_len;
+    s->resized = config && (s->src_width != (unsigned)dec->width ||
+                            s->src_height != (unsigned)dec->height);
+    s->pending_input_pts_us = old.pending_input_pts_us;
+    s->pending_input_pts_set = old.pending_input_pts_set;
+    s->pending_input_has_pts = old.pending_input_has_pts;
+    s->timestamp = old.timestamp;
+    s->service = old.service;
+    s->service_opaque = old.service_opaque;
+    s->quit_fn = old.quit_fn;
+    s->quit_opaque = old.quit_opaque;
+    s->skip_output = old.skip_output;
+    s->drop_nonsync = old.drop_nonsync;
+    s->drop_disposable = old.drop_disposable;
+    s->timing_enabled = old.timing_enabled;
+    s->yuv_output = old.yuv_output;
+    s->input_annexb = old.input_annexb;
+    if (s->input_annexb) s->disposable_safe = 0;
+    s->diag_path = old.diag_path;
+    s->diag_au_idx = old.diag_au_idx;
+    s->diag_width = old.diag_width;
+    s->diag_height = old.diag_height;
+    s->pipeline_rgb_done = old.pipeline_rgb_done;
+    if ((old.speed_set && !mr_h264_set_speed_mode(dec, old.speed_mode)) ||
+        (old.dynamic_skip && !mr_h264_set_dynamic_skip(dec, 1)))
+        return MR_ERR;
+    s->await_sync = 1;
+    return MR_OK;
+}
+
+/* If an Annex-B picture starts with a different SPS, return it and its PPS as
+ * a new avcC record. An ad and the stream after it can have the same size but
+ * different reference and picture-order settings, which libavc does not
+ * survive either. Looks no further than the first slice. */
+static uint8_t *h264_changed_config(const mr_decoder *dec, const uint8_t *data,
+                                    uint32_t len, uint32_t *config_len)
+{
+    const h264_state *s = (const h264_state *)dec->priv;
+    const uint8_t *current;
+    uint32_t current_len;
+    const uint8_t *set[2] = { NULL, NULL };
+    uint32_t size[2] = { 0, 0 }, i, start = 0;
+    int kind = -1;                       /* 0 SPS, 1 PPS, -1 anything else   */
+    mr_h264_sps sps;
+    uint8_t *cfg, *p;
+    if (mr_avcc_first_sps(s->config ? s->config : dec->config,
+                          s->config ? s->config_len : dec->config_len,
+                          &current, &current_len) != MR_OK)
+        return NULL;
+    while (current_len && !current[current_len - 1]) --current_len;
+    for (i = 0; i + 3 < len; ++i) {
+        unsigned type;
+        if (data[i] || data[i + 1] || data[i + 2] != 1) continue;
+        if (kind >= 0 && !set[kind]) {
+            uint32_t end = i;
+            while (end > start && !data[end - 1]) --end;
+            set[kind] = data + start;
+            size[kind] = end - start;
+        }
+        type = data[i + 3] & 0x1f;
+        if (type >= 1 && type <= 5) break;
+        kind = type == 7 ? 0 : type == 8 ? 1 : -1;
+        start = i + 3;
+        i += 2;
+    }
+    if (!set[0] || !set[1] || size[0] < 4 || size[0] > 0xffff ||
+        !size[1] || size[1] > 0xffff ||
+        (size[0] == current_len && !memcmp(set[0], current, current_len)) ||
+        mr_h264_sps_parse(set[0], size[0], &sps) != MR_OK ||
+        !sps.width || !sps.height)
+        return NULL;
+    *config_len = 11 + size[0] + size[1];
+    cfg = p = (uint8_t *)malloc(*config_len);
+    if (!cfg) return NULL;
+    *p++ = 1;
+    memcpy(p, set[0] + 1, 3); p += 3;
+    *p++ = 0xff;
+    *p++ = 0xe1;
+    *p++ = (uint8_t)(size[0] >> 8); *p++ = (uint8_t)size[0];
+    memcpy(p, set[0], size[0]); p += size[0];
+    *p++ = 1;
+    *p++ = (uint8_t)(size[1] >> 8); *p++ = (uint8_t)size[1];
+    memcpy(p, set[1], size[1]);
+    return cfg;
 }
 
 static mr_status h264_decode(mr_decoder *dec,
@@ -866,6 +1173,7 @@ static mr_status h264_decode(mr_decoder *dec,
     mr_status decode_failure = MR_OK;
     int output_captured = 0;
     int intentional_skip = 0;
+    int picture_decoded = 0;
     clock_t input_mark;
     clock_t au_mark;
 
@@ -873,6 +1181,15 @@ static mr_status h264_decode(mr_decoder *dec,
     /* A directly exposed YUV frame is borrowed until this call.  Return its
      * display slot before libavc needs another decode target. */
     if (release_held_display_buffer(s) != IV_SUCCESS) return MR_ERR;
+    if (s->input_annexb) {
+        uint32_t config_len;
+        uint8_t *config = h264_changed_config(dec, data, len, &config_len);
+        if (config) {
+            st = h264_recover(dec, config, config_len);
+            if (st != MR_OK) return st;
+            s = (h264_state *)dec->priv;
+        }
+    }
     s->flushing = 0;
     s->flush_done = 0;
     s->output_pts_valid = 0;
@@ -888,12 +1205,17 @@ static mr_status h264_decode(mr_decoder *dec,
      * emulation-prevention bytes of the whole NAL and cleared per-picture
      * state - about half of all Turbo+ decode work on a 5 s YouTube GOP.
      * Dropping them here costs two ue(v) reads per slice. */
-    if ((s->drop_nonsync || s->base_skip_mode == IVD_SKIP_PB) &&
-        h264_au_droppable(s, data, len)) {
+    if ((s->drop_disposable &&
+         mr_h264_classify_sample(dec, data, len, s->input_annexb) ==
+             MR_H264_SAMPLE_DISPOSABLE) ||
+        ((s->drop_nonsync || s->await_sync ||
+          s->base_skip_mode == IVD_SKIP_PB) &&
+         h264_au_droppable(s, data, len))) {
         s->pending_input_pts_set = 0;
         s->pending_input_has_pts = 0;
         return MR_SKIPPED;
     }
+    s->await_sync = 0;
 
     /* input_mark/call_mark/rgb_mark/stage-profile bookkeeping below only
      * ever populate s->timing, which nothing reads unless
@@ -1066,16 +1388,30 @@ static mr_status h264_decode(mr_decoder *dec,
                     continue;
                 }
 
+                /* Constant-bitrate streams pad each picture with filler data,
+                 * which libavc can reject in a call of its own after it has
+                 * decoded the picture. Keep the picture. */
+                if (picture_decoded && used &&
+                    !sub_out.s_ivd_video_decode_op_t.u4_frame_decoded_flag &&
+                    (error & IVD_ERROR_MASK) != IVD_MEM_ALLOC_FAILED)
+                    break;
+
                 ret = r;
                 /* Hardware caught 0x0000402b at 1080p: fatal plus
                  * IVD_MEM_ALLOC_FAILED. Preserve that distinction so mrplay can
                  * tear down cleanly instead of feeding more AUs to a dead codec. */
                 if ((error & IVD_ERROR_MASK) == IVD_MEM_ALLOC_FAILED)
                     decode_failure = MR_ENOMEM;
+                else if ((error & IVD_ERROR_MASK) == IVD_DEC_REF_BUF_NULL && !used) {
+                    mr_status recovered = h264_recover(dec, NULL, 0);
+                    return recovered == MR_OK ? MR_EFORMAT : recovered;
+                }
                 else
                     decode_failure = MR_EFORMAT;
                 break;
             }
+            if (sub_out.s_ivd_video_decode_op_t.u4_frame_decoded_flag)
+                picture_decoded = 1;
             if (!used || used > annexb_len - off)
                 break;
 
@@ -1097,12 +1433,30 @@ static mr_status h264_decode(mr_decoder *dec,
     return ret == IV_SUCCESS ? MR_EAGAIN : MR_EFORMAT;
 }
 
+mr_status mr_h264_restart(mr_decoder *dec)
+{
+    if (!dec || dec->codec != &mr_codec_h264 || !dec->priv) return MR_ERR;
+    return h264_recover(dec, NULL, 0);
+}
+
+int mr_h264_is_droppable(const mr_decoder *dec, const uint8_t *data, uint32_t len)
+{
+    return dec && dec->codec == &mr_codec_h264 && dec->priv && data &&
+           h264_au_droppable((const h264_state *)dec->priv, data, len);
+}
+
 void mr_h264_set_drop_nonsync(mr_decoder *dec, int drop)
 {
     h264_state *s;
     if (!dec || dec->codec != &mr_codec_h264 || !dec->priv) return;
     s = (h264_state *)dec->priv;
     s->drop_nonsync = drop != 0;
+}
+
+void mr_h264_set_drop_disposable(mr_decoder *dec, int drop)
+{
+    if (dec && dec->codec == &mr_codec_h264 && dec->priv)
+        ((h264_state *)dec->priv)->drop_disposable = drop != 0;
 }
 
 void mr_h264_set_skip_output(mr_decoder *dec, int skip)
@@ -1170,6 +1524,7 @@ void mr_h264_set_input_annexb(mr_decoder *dec, int is_annexb)
     if (!dec || dec->codec != &mr_codec_h264 || !dec->priv) return;
     s = (h264_state *)dec->priv;
     s->input_annexb = is_annexb != 0;
+    if (s->input_annexb) s->disposable_safe = 0;
 }
 
 int mr_h264_output_pts(mr_decoder *dec, uint64_t *pts_us)
@@ -1327,6 +1682,9 @@ int mr_h264_set_speed_mode(mr_decoder *dec, mr_h264_speed_mode mode)
      * boundary bookkeeping rather than reaching into dec_struct_t here.
      */
     s->base_skip_mode = skip_mode;
+    s->speed_mode = mode;
+    s->speed_set = 1;
+    s->dynamic_skip = 0;
     /* Turbo+ decodes keyframes only, and in display-order mode libavc holds
      * each picture back until num_reorder_frames + 1 later ones have been
      * decoded. On a stream with B-frames those later pictures are the next
@@ -1358,6 +1716,7 @@ int mr_h264_set_dynamic_skip(mr_decoder *dec, int skip_pb)
      * pictures parsed after this call see the new mode, so there is no
      * partial-picture or torn-reference-chain case to handle here.
      */
+    s->dynamic_skip = skip_pb != 0;
     return set_decode_mode(s, IVD_DECODE_FRAME,
                            skip_pb ? IVD_SKIP_PB : s->base_skip_mode) ==
            IV_SUCCESS;
@@ -1435,6 +1794,8 @@ static void h264_close(mr_decoder *dec)
         h264_aligned_free(s, s->disp[i]);
     free(s->packet);
     free(s->rgb);
+    free(s->scaled);
+    free(s->config);
     free(s);
     dec->priv = NULL;
     dec->frame.data = NULL;

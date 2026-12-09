@@ -7,7 +7,7 @@
  * Playback still sniffs the container; this is only to keep audio-only files
  * out of the video picker. */
 #define MR_VIDEO_FILE_PATTERN \
-    "#?.(avi|divx|mov|mp4|m4v|mkv|mpg|mpeg|mpe|vob|ts|m2ts|mts|m3u8)"
+    "#?.(avi|divx|mov|mp4|m4v|mkv|mpg|mpeg|mpe|m1v|m2v|mpv|ps|vob|ts|m2ts|mts|m3u8)"
 
 typedef enum {
     MR_DISPLAY_AGA = 0,
@@ -122,7 +122,8 @@ typedef enum {
     /* Turbo plus datamosh-style dropping of late P/B pictures - see
      * core/mr_h264.h's mr_h264_set_drop_nonsync(). Appended so saved
      * settings keep their existing values. */
-    MR_H264_PERF_SMOOSH
+    MR_H264_PERF_SMOOSH,
+    MR_H264_PERF_ADAPTIVE
 } mr_h264_performance;
 
 /* Paula output rate policy. NORMAL keeps the existing >28kHz halving
@@ -180,6 +181,8 @@ typedef struct mr_play_options {
     unsigned hls_max_height;
     unsigned hls_max_fps;
     int live_resync;   /* pass --live-resync: catch up / reconnect live streams */
+    int twitch_chat;   /* pass --twitch-chat: show the channel's chat */
+    int twitch_emotes; /* pass --twitch-emotes: with its emotes */
     mr_h264_performance h264_performance;
     mr_audio_rate_mode audio_rate;
     mr_fast_buffer_mode fast_buffer;

@@ -174,12 +174,19 @@ static clock_t          g_wait_started;
 static int              g_waiting;
 static size_t           g_prefetch_budget; /* zero: legacy one-segment hint */
 static int              g_prefetch_blocked; /* undersized speculative fetch */
-static unsigned         g_generation;
+static volatile unsigned g_generation;
 static hls_fetch_service_fn g_service;
 static void             *g_service_opaque;
 static unsigned long    g_hits, g_misses, g_worst_wait_ms;
 
 /* ---- worker task --------------------------------------------------------- */
+
+static int hls_worker_cancelled(void *unused)
+{
+    (void)unused;
+    return g_req.generation != g_generation && g_proc &&
+           FindTask(NULL) == &g_proc->pr_Task;
+}
 
 static int hls_fetch_download(hls_fetch_request *r)
 {
@@ -739,6 +746,7 @@ int hls_fetch_start(int verbose)
         return 0;
     }
     g_active = 1;
+    mr_http_set_cancel_probe(hls_worker_cancelled);
     mr_http_set_fetch_override(hls_fetch_override);
     mr_http_set_prefetch_hint(hls_fetch_hint);
     mr_http_set_prefetch_ready(hls_fetch_ready);
@@ -775,6 +783,7 @@ void hls_fetch_stop(void)
     hls_fetch_wait_busy_forever();
     hls_fetch_trace("stop: worker joined");
 
+    mr_http_set_cancel_probe(NULL);
     g_active = 0;
     g_proc = NULL;
     hls_fetch_free_ready();

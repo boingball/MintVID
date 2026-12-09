@@ -38,6 +38,16 @@ uint64_t media_clock_rescue_estimate(const media_clock *mc,
     return candidate < mc->last_output_us ? mc->last_output_us : candidate;
 }
 
+uint64_t media_clock_tail_us(media_clock *mc, uint64_t audio_raw,
+                             uint64_t now, uint64_t *mono_base)
+{
+    if (mc->source != MCLOCK_MONO) {
+        *mono_base = now - media_clock_rescue_estimate(mc, audio_raw);
+        mc->source = MCLOCK_MONO;
+    }
+    return now - *mono_base;
+}
+
 uint64_t current_media_clock_us(media_clock *mc, int have_audio,
                                 int starved, uint64_t audio_raw,
                                 int want_time)

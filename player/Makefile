@@ -4,6 +4,7 @@
 
 CC      ?= cc
 CFLAGS  ?= -O2 -Wall -Wextra -std=c99 -g
+.DEFAULT_GOAL := all
 include vendor/libavc_port/libavc.mk
 LIBMPEG2_ROOT = vendor/libmpeg2
 LIBMPEG2_FLAGS = -I$(LIBMPEG2_ROOT) -I$(LIBMPEG2_ROOT)/include \
@@ -33,8 +34,8 @@ CFLAGS  += -DMR_HAVE_H264 $(LIBAVC_FLAGS) $(LIBAVC_GCC_FLAGS) \
            -Wno-implicit-fallthrough -Wno-maybe-uninitialized -Wno-type-limits
 CORE     = core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
            core/mr_youtube.c core/mr_twitch.c \
-           core/mr_demux.c core/mr_latm.c core/mr_mkv.c core/mr_avi.c core/mr_mov.c \
-           core/mr_ts.c core/mr_ps.c \
+           core/mr_avc.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c core/mr_avi.c core/mr_mov.c \
+           core/mr_ts.c core/mr_fmp4.c core/mr_ps.c \
            core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c \
            core/mr_cinepak.c core/mr_dither.c core/mr_ham.c core/mr_ham_m68k.S core/mr_scale.c \
            core/mr_c2p.c core/mr_mjpeg.c core/picojpeg.c core/mr_mpeg1.c \
@@ -189,6 +190,9 @@ mr_mpeg2_bskip_check: tests/mr_mpeg2_bskip_check.c $(CORE) $(HEADERS) | check-li
 mr_h264_smoosh_check: tests/mr_h264_smoosh_check.c $(CORE) $(HEADERS) | check-libavc
 	$(CC) $(CFLAGS) -o $@ tests/mr_h264_smoosh_check.c $(CORE) -lm
 
+mr_mjpeg_yuv_check: tests/mr_mjpeg_yuv_check.c $(CORE) $(HEADERS) | check-libavc
+	$(CC) $(CFLAGS) -o $@ tests/mr_mjpeg_yuv_check.c $(CORE) -lm
+
 mr_ps_check: tests/mr_ps_check.c core/mr_ps.c core/mr_ps.h \
              core/mr_demux.h core/mr_types.h
 	$(CC) $(CFLAGS) -o $@ tests/mr_ps_check.c core/mr_ps.c
@@ -260,6 +264,9 @@ mr_aac_mono_check: | check-libavc
 # Exact window-synthesis comparison across every circular-buffer phase.
 mr_mp2_idct_check: tests/mr_mp2_idct_check.c tests/mr_mp2_idct_reference.h core/pl_mpeg.h
 	$(CC) $(CFLAGS) -o $@ tests/mr_mp2_idct_check.c
+
+mr_mp2_synth16_check: tests/mr_mp2_synth16_check.c core/pl_mpeg.h
+	$(CC) $(CFLAGS) -o $@ tests/mr_mp2_synth16_check.c -lm
 
 mr_mp2_synth_check: tests/mr_mp2_synth_check.c core/pl_mpeg.h
 	$(CC) $(CFLAGS) -o $@ tests/mr_mp2_synth_check.c
@@ -404,6 +411,9 @@ mr_media_clock_check: tests/mr_media_clock_check.c core/mr_media_clock.c \
                       core/mr_media_clock.h
 	$(CC) $(CFLAGS) -o $@ tests/mr_media_clock_check.c core/mr_media_clock.c
 
+mr_video_budget_check: tests/mr_video_budget_check.c core/mr_video_budget.h
+	$(CC) $(CFLAGS) -o $@ tests/mr_video_budget_check.c
+
 mr_micro_rescue_check: tests/mr_micro_rescue_check.c core/mr_micro_rescue.h
 	$(CC) $(CFLAGS) -o $@ tests/mr_micro_rescue_check.c
 
@@ -454,6 +464,13 @@ mr_iptv_check: tests/mr_iptv_check.c iptv/mr_iptv.c iptv/mr_iptv_json.c \
 	    iptv/mr_iptv_json.c iptv/mr_iptv_m3u.c iptv/mr_iptv_streaming.c \
 	    core/mr_play_options.c
 
+# Needs the MintAMP submodule, for its LodePNG.
+mr_emotes_check: tests/mr_emotes_check.c core/mr_emotes.c core/mr_emotes.h core/mr_lodepng.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -o $@ tests/mr_emotes_check.c core/mr_emotes.c core/mr_lodepng.c
+
+mr_twitch_chat_check: tests/mr_twitch_chat_check.c core/mr_twitch_chat.c core/mr_twitch_chat.h
+	$(CC) $(CFLAGS) -o $@ tests/mr_twitch_chat_check.c core/mr_twitch_chat.c
+
 mr_twitch_check: tests/mr_twitch_check.c core/mr_twitch.c core/mr_twitch.h core/mr_http.c \
                  core/mr_source.c core/mr_hls.c core/mr_youtube.c
 	$(CC) $(CFLAGS) -o $@ tests/mr_twitch_check.c core/mr_twitch.c core/mr_youtube.c \
@@ -483,11 +500,12 @@ mr_youtube_search_check: tests/mr_youtube_search_check.c \
 	$(CC) $(CFLAGS) -o $@ tests/mr_youtube_search_check.c \
 	    youtube/mr_youtube_search.c
 
-check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_registry_check mr_codec_fallback_check mr_avc_check mr_hwdec_check mr_scale_check mr_yuv_check mr_rgb565_check mr_c2p_check mr_ham_check mr_dither_check mr_yuv_dither_check mr_yuv_planar_queue_check mr_yuv_ham_check mr_mpeg1_probe_check mr_mpeg1_timing_check mr_mpeg1_audio_time_check mr_mpeg2_yuv_check mr_mpeg2_mc_check mr_mpeg2_idct_check mr_mpeg2_bskip_check mr_h264_smoosh_check mr_ps_check mr_ps_pts_check mr_ts_mp2_check mr_ts_video_pes_check mr_mkv_check mr_mkv_seek_check mr_mov_seek_check mr_legacy_video_check mr_cinepak_indexed_check mr_msvideo1_indexed_check mr_rawvideo_check mr_pcm_u8_check mr_audio_rate_check mr_aspect_check mr_media_clock_check mr_micro_rescue_check mr_muldiv64_check mr_ih264_divmod_check mr_h264_m68k_check mr_h264_mc_degrade_check mr_iptv_check mr_youtube_check mr_twitch_check mr_youtube_search_check mr_hls_override_check mr_source_buffer_check mr_bench_parse_check
+check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_registry_check mr_codec_fallback_check mr_avc_check mr_hwdec_check mr_scale_check mr_yuv_check mr_rgb565_check mr_c2p_check mr_ham_check mr_dither_check mr_yuv_dither_check mr_yuv_planar_queue_check mr_yuv_ham_check mr_mpeg1_probe_check mr_mpeg1_timing_check mr_mpeg1_audio_time_check mr_mpeg2_yuv_check mr_mpeg2_mc_check mr_mpeg2_idct_check mr_mpeg2_bskip_check mr_h264_smoosh_check mr_mjpeg_yuv_check mr_ps_check mr_ps_pts_check mr_ts_mp2_check mr_ts_video_pes_check mr_mkv_check mr_mkv_seek_check mr_mov_seek_check mr_legacy_video_check mr_cinepak_indexed_check mr_msvideo1_indexed_check mr_rawvideo_check mr_pcm_u8_check mr_audio_rate_check mr_aspect_check mr_media_clock_check mr_micro_rescue_check mr_video_budget_check mr_muldiv64_check mr_ih264_divmod_check mr_h264_m68k_check mr_h264_mc_degrade_check mr_iptv_check mr_youtube_check mr_twitch_check mr_twitch_chat_check mr_youtube_search_check mr_hls_override_check mr_source_buffer_check mr_bench_parse_check
 	./mr_source_buffer_check
 	./mr_youtube_search_check
 	./mr_youtube_check
 	./mr_twitch_check
+	./mr_twitch_chat_check
 	./mr_hls_override_check
 	./mr_bench_parse_check
 	./mr_iptv_check
@@ -508,6 +526,7 @@ check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_regi
 	./mr_aspect_check
 	./mr_media_clock_check
 	./mr_micro_rescue_check
+	./mr_video_budget_check
 	./mr_muldiv64_check
 	./mr_ih264_divmod_check
 	./mr_h264_m68k_check
@@ -645,6 +664,7 @@ check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_regi
 	@echo "[MPEG-2 B-frame skip (mr_mpeg2_set_speed_mode Fast)]"
 	./mr_mpeg2_bskip_check
 	./mr_h264_smoosh_check
+	./mr_mjpeg_yuv_check
 	@echo "[MPEG-4 Part 2 legacy OpenDivX AVI]"
 	./mr_decode tests/assets/test_opendivx_legacy.avi --check tests/assets/ref_opendivx_legacy
 	@echo "[MPEG-4 Part 2 quarter-pel]"
@@ -664,7 +684,7 @@ check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_regi
 	@echo "[H.263+ unrestricted motion vectors]"
 	./mr_decode tests/assets/test_h263p_umv.avi --check tests/assets/ref_h263p_umv
 
-check-audio: mr_audio_check mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr_mp2_check mr_mp2_synth_check mr_mp2_idct_check mr_mpeg1_decim_check mr_mpeg1_decim_synth_check
+check-audio: mr_emotes_check mr_audio_check mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr_mp2_check mr_mp2_synth_check mr_mp2_synth16_check mr_mp2_idct_check mr_mpeg1_decim_check mr_mpeg1_decim_synth_check
 	@test -f tests/assets/test_mp3.avi -a -f tests/assets/test_aac.mp4 \
 	    -a -f tests/assets/test_mp3_stereo.avi \
 	    -a -f tests/assets/test_mpeg1_mp2.mpg \
@@ -677,6 +697,7 @@ check-audio: mr_audio_check mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr
 	    -a -f tests/assets/test_h264_latm.ts \
 	    -a -f tests/assets/test_h264_ac3.mkv \
 	    -a -f tests/assets/test_h264_ac3.ts || sh tests/gen_assets.sh
+	./mr_emotes_check
 	./mr_audio_check tests/assets/test_mp3.avi mp3
 	./mr_audio_check tests/assets/test_aac.mp4 aac
 	./mr_audio_check tests/assets/test_h264_aac.ts aac
@@ -705,6 +726,7 @@ check-audio: mr_audio_check mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr
 	./mr_mp2_idct_check
 	./mr_mp2_check tests/assets/test_mpeg1_mp2.mpg \
 	    tests/assets/ref_mpeg1_mp2.raw 22050 1
+	./mr_mp2_synth16_check tests/assets/test_mpeg1_mp2.mpg 8
 	./mr_mpeg1_decim_check tests/assets/test_mp2_stereo.ts
 	./mr_mpeg1_decim_synth_check
 
@@ -719,15 +741,21 @@ mr_http_resume_check: tests/mr_http_resume_check.c $(CORE) $(HEADERS) | check-li
 	$(CC) $(CFLAGS) -DMR_HTTP_HAVE_OPENSSL \
 	    -o $@ tests/mr_http_resume_check.c $(CORE) -lm -lssl -lcrypto
 
+mr_http_keep_check: tests/mr_http_keep_check.c $(CORE) $(HEADERS) | check-libavc
+	$(CC) $(CFLAGS) -DMR_HTTP_HAVE_OPENSSL \
+	    -o $@ tests/mr_http_keep_check.c $(CORE) -lm -lssl -lcrypto
+
 check-http-tls-cache:
 	python3 tests/check_http_tls_cache.py
 
-check-https: check-http-tls-cache mr_decode_ssl mr_http_resume_check
+check-https: check-http-tls-cache mr_decode_ssl mr_http_resume_check mr_http_keep_check
 	@test -d tests/assets/ref_mpeg2_ts \
 	    && test -d tests/assets/ref_h264_high \
 	    && test -d tests/assets/ref_mp42 \
 	    || sh tests/gen_assets.sh
 	sh tests/run_http_check.sh ./mr_decode_ssl https
+	python3 tests/check_http_keep.py ./mr_http_keep_check
+	python3 tests/check_http_keep.py ./mr_http_keep_check https
 
 # Re-runs the H.264/Cinepak/MPEG-4/MP42 conformance checks and the m68k leaf-
 # primitive/YUV checks built for a real m68k target (big-endian, 68030 strict-
@@ -745,7 +773,7 @@ check-m68k:
 clean:
 	rm -f mr_decode mr_decode_ssl mr_http_resume_check mr_audio_check mr_scale_check mr_yuv_check mr_rgb565_check mr_c2p_check mr_ham_check \
 	      mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr_mp2_synth_check mr_mp2_idct_check \
-	      mr_dither_check mr_planar_modes_check mr_yuv_dither_check mr_yuv_planar_queue_check mr_yuv_ham_check mr_mpeg1_probe_check mr_mpeg1_timing_check mr_mpeg2_yuv_check mr_mpeg2_mc_check mr_mpeg2_idct_check mr_mpeg2_bskip_check mr_h264_smoosh_check mr_ps_check mr_ps_pts_check mr_ts_mp2_check mr_ts_video_pes_check mr_mkv_check \
+	      mr_dither_check mr_planar_modes_check mr_yuv_dither_check mr_yuv_planar_queue_check mr_yuv_ham_check mr_mpeg1_probe_check mr_mpeg1_timing_check mr_mpeg2_yuv_check mr_mpeg2_mc_check mr_mpeg2_idct_check mr_mpeg2_bskip_check mr_h264_smoosh_check mr_mjpeg_yuv_check mr_ps_check mr_ps_pts_check mr_ts_mp2_check mr_ts_video_pes_check mr_mkv_check \
 	      mr_mkv_seek_check mr_mov_seek_check
 	rm -f mr_legacy_video_check mr_cinepak_indexed_check mr_msvideo1_indexed_check
 	rm -f mr_rawvideo_check mr_codec_registry_check mr_codec_fallback_check mr_avc_check mr_hwdec_check
@@ -753,7 +781,7 @@ clean:
 	rm -f mr_audio_rate_check
 	rm -f mr_aspect_check
 	rm -f mr_media_clock_check
-	rm -f mr_micro_rescue_check
+	rm -f mr_micro_rescue_check mr_video_budget_check
 	rm -f mr_muldiv64_check
 	rm -f mr_ih264_divmod_check
 	rm -f mr_mpeg1_audio_time_check_base mr_mpeg1_audio_time_check_skip \

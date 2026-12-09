@@ -87,6 +87,7 @@ static int cgx_fmt_bytes(cgx_fmt fmt)
 
 typedef struct {
     struct Window *win;
+    mr_subtitle_band subtitle;
     struct Screen *screen;   /* owned private RTG screen, NULL on Workbench */
     struct Screen *retired_screen; /* close retry after a transient refusal */
     int            bl, bt;   /* blit origin inside the window borders       */
@@ -584,7 +585,7 @@ static void cgx_rebuild_geometry(cgx_state *s, const char *reason)
     if (s->iw < 1) s->iw = 1;
     if (s->ih < 1) s->ih = 1;
 
-    fit = mr_aspect_fit(s->source_w, s->source_h, s->iw, s->ih);
+    fit = mr_aspect_fit(s->source_w, s->source_h, s->iw, display_video_height(s->ih));
 
     /* Detect whether the aspect-fitted output dimensions (and thus the scale
      * factors) changed. The enclosing window may be any shape; video never is. */
@@ -613,6 +614,7 @@ static void cgx_rebuild_geometry(cgx_state *s, const char *reason)
     s->cached_dst_h  = s->dh;
     s->cached_bitmap = bm;
     s->geometry_valid = 1;
+    s->subtitle.valid = 0;
     if (scale_map_changed || bm_changed) {
         /* Clear the whole client area once so resized/toggled windows acquire
          * clean black letterbox or pillarbox bars. Later frames touch only the
@@ -925,7 +927,7 @@ static int cgx_present_size(void *h, int src_w, int src_h, int *w, int *hh)
     mr_aspect_rect fit;
     if (!s || !s->win || src_w <= 0 || src_h <= 0) return 0;
     cgx_follow_window(s);
-    fit = mr_aspect_fit(src_w, src_h, s->iw, s->ih);
+    fit = mr_aspect_fit(src_w, src_h, s->iw, display_video_height(s->ih));
     *w = fit.w;
     *hh = fit.h;
     return 1;
@@ -1042,6 +1044,8 @@ static int cgx_poll(void *h)
             case 0x45: s->quit = 1; break;             /* ESC              */
             case 0x40: ev = MR_EV_PAUSE; break;        /* space            */
             case 0x23: cgx_toggle_fullscreen(s); break;/* F                */
+            case 0x1A: ev = MR_EV_CHAPTER_BACK; break;
+            case 0x1B: ev = MR_EV_CHAPTER_FWD; break;
             case 0x4E: ev = MR_EV_SEEK_FWD; break;     /* cursor right     */
             case 0x4F: ev = MR_EV_SEEK_BACK; break;    /* cursor left      */
             case 0x4C: ev = MR_EV_VOLUME_UP; break;    /* cursor up        */
@@ -1128,6 +1132,13 @@ static void cgx_status(void *h, const char *text)
     SetWindowTitles(s->win, (CONST_STRPTR)s->title, (CONST_STRPTR)~0UL);
 }
 
+static void cgx_subtitle(void *h, const char *text)
+{
+    cgx_state *s = h;
+    display_draw_subtitle(s->win, s->bl, s->bt + s->ih, s->iw,
+                          text, &s->subtitle);
+}
+
 static void cgx_close(void *h)
 {
     cgx_state *s = (cgx_state *)h;
@@ -1185,6 +1196,7 @@ const display_backend backend_cgx = {
     .poll = cgx_poll,
     .close = cgx_close,
     .status = cgx_status,
+    .subtitle = cgx_subtitle,
     .wait_mask = cgx_wait_mask,
     .toggle_fullscreen = cgx_toggle_fullscreen,
     .is_fullscreen = cgx_is_fullscreen,

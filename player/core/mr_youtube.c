@@ -28,6 +28,9 @@
 /* Size of each ranged request for progressive MP4 (about 13 s of 360p). */
 #define YOUTUBE_RANGE_CHUNK_BYTES (1024UL * 1024UL)
 #define YOUTUBE_ANDROID_VERSION "21.08.266"
+/* About half of the ANDROID replies to one recorded video said OK but left
+ * out every muxed format, at random. Asking again usually gets them. */
+#define YOUTUBE_ANDROID_TRIES 6
 #define YOUTUBE_ANDROID_UA \
     "com.google.android.youtube/21.08.266 (Linux; U; Android 11) gzip"
 #define YOUTUBE_ANDROID_VR_VERSION "1.65.10"
@@ -493,6 +496,10 @@ static int options_prefer_720p(const mr_http_options *options)
     return 1;
 }
 
+/* Set by try_player_media(): YouTube called the video playable but the reply
+ * had no media in it. A failed or cancelled request leaves it clear. */
+static int g_reply_without_media;
+
 /* Returns 1 for immediately usable media, -1 when media was present but
  * carried an unsolved n challenge, -2 when the only usable format was a
  * muxed 360p fallback while a 720p+ stream was requested (kept by the
@@ -508,6 +515,7 @@ static int try_player_media(const char *api_url,
     char *reply = NULL;
     size_t reply_len = 0;
     int ok;
+    g_reply_without_media = 0;
     if (!mr_http_post_json(api_url, options, json, &reply, &reply_len,
                            YOUTUBE_PAGE_MAX)) {
         if (hls_only)
@@ -556,6 +564,9 @@ static int try_player_media(const char *api_url,
     }
     ok = mr_youtube_extract_progressive(reply, prefer_720p, out, out_size,
                                         kind);
+    if (!ok)
+        g_reply_without_media =
+            strstr(reply, "\"playabilityStatus\":{\"status\":\"OK\"") != NULL;
     mr_free(reply);
     if (!ok) return 0;
     if (prefer_720p && *kind != MR_YOUTUBE_MEDIA_PROGRESSIVE_720P)
@@ -716,9 +727,16 @@ static int resolve_media(const char *url,
         mr_source_set_error("YouTube Android player request is too large");
         return 0;
     }
-    result = try_player_media(api_url, &fetch_options, json, "ANDROID",
-                              YOUTUBE_ANDROID_UA, out, out_size, prefer_720p,
-                              kind, 0, skip_hls);
+    for (n = 1;; ++n) {
+        result = try_player_media(api_url, &fetch_options, json, "ANDROID",
+                                  YOUTUBE_ANDROID_UA, out, out_size,
+                                  prefer_720p, kind, 0, skip_hls);
+        if (result || !g_reply_without_media || have_fallback ||
+            n == YOUTUBE_ANDROID_TRIES)
+            break;
+        printf("YouTube: reply %d had no video link, asking again\n", n);
+        mr_http_progress("YouTube sent no video link, asking again (%d)...", n);
+    }
     if (result > 0) return 1;
     if (result == -2)
         keep_progressive_fallback("ANDROID", YOUTUBE_ANDROID_UA, out, *kind,

@@ -41,6 +41,9 @@ cp -r "$PLAYER/amiga/include" "$OUT/src/amiga/include"
 # build, kept for reference.
 cp "$PLAYER/amiga/hls_fetch.c" "$PLAYER/amiga/hls_fetch.h" \
    "$PLAYER/amiga/mr_tls_pref.h" "$OUT/src/amiga/"
+# MintVID's Twitch chat task and chat window (window mode only, mrb_chat.c).
+cp "$PLAYER/amiga/chat_task.c" "$PLAYER/amiga/chat_task.h" \
+   "$PLAYER/amiga/chat_window.c" "$PLAYER/amiga/chat_window.h" "$OUT/src/amiga/"
 
 AUDIO_VARS=$(make -s -C "$PLAYER" -f Makefile.amiga print-audio-build \
              CPU=$CPU AMIGA_GCC="$CC")
@@ -71,6 +74,7 @@ $CC -O2 -std=c99 -m$CPU -noixemul -fomit-frame-pointer -Wall -Wextra \
   -o "$OUT/mrberry" \
   amiga/mrberry.c amiga/mr_berryvp.c amiga/mr_berryvp_stubs.S \
   amiga/mrb_paula.c amiga/mrb_pl_mpeg.c amiga/mrb_sub.c \
+  amiga/mrb_chat.c amiga/chat_task.c amiga/chat_window.c core/mr_twitch_chat.c \
   amiga/audio.c amiga/audio_paula.c amiga/audio_ahi.c core/mr_play_options.c \
   audio/mr_audio_decode.c audio/mr_pcm.c \
   core/mr_avc_annexb.c \

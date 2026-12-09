@@ -20,7 +20,7 @@ static unsigned next_value(unsigned *state)
 static int check_strip_matches_full(int w, int h, int dst_w, int dst_h,
                                     int strip_rows, unsigned seed)
 {
-    int src_stride = w * 3, dst_stride = dst_w * 3;
+    int src_stride = w * 3 + 5, dst_stride = dst_w * 3 + 7;
     uint8_t *src = (uint8_t *)malloc((size_t)src_stride * h);
     uint8_t *full = (uint8_t *)malloc((size_t)dst_stride * dst_h);
     uint8_t *strip = (uint8_t *)malloc((size_t)dst_stride * strip_rows);
@@ -95,6 +95,29 @@ static int check_fit(int w, int h, int max_w, int max_h,
     return 0;
 }
 
+static int check_u16(int width)
+{
+    enum { W = 853, H = 119, DH = 51, SRC_STRIDE = W + 3, MAX_W = 640 };
+    static uint16_t src[H][SRC_STRIDE], dst[DH][MAX_W + 2];
+    int x, y;
+    for (y = 0; y < H; ++y)
+        for (x = 0; x < W; ++x)
+            src[y][x] = (uint16_t)(x * 23 + y * 317);
+    memset(dst, 0xa5, sizeof dst);
+    for (y = 0; y < DH; y += 16)
+        mr_scale_resize_u16_strip((const uint8_t *)src, W, H, sizeof src[0],
+                                 (uint8_t *)dst[y], width, DH, sizeof dst[0], y, 16);
+    for (y = 0; y < DH; ++y) {
+        int sy = ((2 * y + 1) * H) / (2 * DH);
+        for (x = 0; x < width; ++x) {
+            int sx = ((2 * x + 1) * W) / (2 * width);
+            if (dst[y][x] != src[sy][sx]) return 0;
+        }
+        if (dst[y][width] != 0xa5a5) return 0;
+    }
+    return 1;
+}
+
 int main(void)
 {
     static const uint8_t src[4 * 3] = {
@@ -127,6 +150,9 @@ int main(void)
     failed |= !check_strip_matches_full(1280, 720, 1002, 564, 64, 6);
     failed |= !check_strip_matches_full(1026, 516, 513, 516, 64, 7);
     failed |= !check_strip_matches_full(1920, 1080, 640, 360, 64, 8);
+    failed |= !check_strip_matches_full(721, 481, 160, 193, 16, 9);
+    failed |= !check_strip_matches_full(721, 481, 321, 195, 16, 10);
+    failed |= !check_u16(159) || !check_u16(321) || !check_u16(640);
 
     if (!failed) puts("scale checks passed");
     return failed;

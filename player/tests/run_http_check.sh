@@ -82,6 +82,10 @@ base="$scheme://127.0.0.1:$port"
 # this parser/downloader target is intentionally the plain host build.
 if test "$mode" = http; then
     ./mr_source_buffer_check "$base/media/test_mpeg2.ts"
+    ./mr_source_buffer_check "$base/jitter/drop/media/test_h264_high.mp4" \
+        tests/assets/test_h264_high.mp4
+    ./mr_source_buffer_check "$base/jitter/drop/media/test_h264_high.mp4" \
+        tests/assets/test_h264_high.mp4 --buffered
     ./mr_youtube_check "$base/media/hls/youtube.html"
     ./mr_youtube_check "$base/chunked/media/hls/youtube.html"
     long_token=$(awk 'BEGIN { for (i=0; i<1500; i++) printf "x" }')
@@ -131,6 +135,12 @@ fi
     --check tests/assets/ref_h264_high
 "$decoder" "$base/drop/media/test_mpeg2.ts" \
     --check tests/assets/ref_mpeg2_ts
+# Exercise variable inter-chunk delays followed by a truncated connection.
+# The resumed stream must produce the same frames and send a nonzero Range.
+"$decoder" "$base/jitter/drop/media/test_mpeg2.ts" \
+    --check tests/assets/ref_mpeg2_ts
+grep -E 'GET /jitter/drop/media/test_mpeg2\.ts\|.*\|bytes=[1-9][0-9]*-' \
+    "$tmpdir/headers" >/dev/null
 
 # HLS VOD: the media playlist's segments concatenate back to the TS asset, and a
 # master playlist must resolve to the sole reachable variant. Both decode to the
@@ -138,6 +148,8 @@ fi
 "$decoder" "$base/media/hls/media.m3u8" \
     --check tests/assets/ref_mpeg2_ts
 "$decoder" "$base/media/hls/master.m3u8" \
+    --check tests/assets/ref_mpeg2_ts
+"$decoder" "$base/jitter/chunked/media/hls/master.m3u8" \
     --check tests/assets/ref_mpeg2_ts
 
 # A CDN may use chunked transfer for both playlists and segments while refusing
@@ -167,7 +179,8 @@ test "$(grep -c '|bytes=[0-9]*-[0-9]' "$tmpdir/headers")" -ge 3
 : >"$tmpdir/headers"
 "$decoder" "$base/media/test_mpeg2.ts" --range-chunk=65536 \
     --check tests/assets/ref_mpeg2_ts
-grep -F "|bytes=65536-125395" "$tmpdir/headers" >/dev/null
+last_byte=$(($(wc -c < tests/assets/test_mpeg2.ts) - 1))
+grep -F "|bytes=65536-$last_byte" "$tmpdir/headers" >/dev/null
 
 # Typed IPTV headers must survive redirects, range reconnects, HLS master and
 # child playlists, and every HLS segment. The first request also proves the

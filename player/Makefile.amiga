@@ -27,9 +27,9 @@
 #   make -f Makefile.amiga AMIGA_GCC=/home/me/amiga/bin/m68k-amigaos-gcc
 #
 # CPU defaults to the baseline 68030 build. CPU=68040 and CPU=68060 are
-# explicit performance builds; `release` creates all three without changing
-# which binary a normal `make` produces. The core is integer-only and does not
-# require an FPU.
+# explicit performance builds. CPU=68020 uses the baseline kernels with an
+# assembler instruction check for that CPU. The core is integer-only and
+# does not require an FPU. BUILD_020=1 adds that optional drawer to packaging.
 #
 # MintAMP's hand-asm (real/amiga_m68k_polyphase.S etc.) is linked in
 # automatically for CPU=68030/68040 - the same asm bundle MintAMP's own
@@ -49,7 +49,7 @@ TOOLCHAIN ?= gcc
 CPU ?= 68030
 .DEFAULT_GOAL := all
 
-SUPPORTED_CPUS := 68030 68040 68060
+SUPPORTED_CPUS := 68020 68030 68040 68060
 ifeq ($(filter $(CPU),$(SUPPORTED_CPUS)),)
 $(error unsupported CPU '$(CPU)' (choose $(SUPPORTED_CPUS)))
 endif
@@ -94,7 +94,7 @@ LIBMPEG2_SRC = $(LIBMPEG2_ROOT)/libmpeg2/alloc.c \
 CORE  = core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
         core/mr_youtube.c core/mr_twitch.c core/mr_avc.c core/mr_hwdec.c \
         core/mr_demux.c core/mr_latm.c core/mr_mkv.c core/mr_avi.c core/mr_mov.c \
-        core/mr_ts.c core/mr_ps.c \
+        core/mr_ts.c core/mr_fmp4.c core/mr_ps.c \
         core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c \
         core/mr_cinepak.c core/mr_dither.c core/mr_fused32.c core/mr_dither_m68k.S core/mr_ham.c core/mr_ham_m68k.S core/mr_scale.c \
         core/mr_c2p.c core/mr_c2p_m68k.S core/mr_mjpeg.c core/picojpeg.c core/mr_mpeg1.c \
@@ -123,7 +123,7 @@ LIBDV_SRC = $(LIBDV_ROOT)/dv.c $(LIBDV_ROOT)/parse.c $(LIBDV_ROOT)/place.c \
 # runtime; every other C2P mode leaves it permanently off, so this costs
 # the normal path nothing beyond the dispatcher's own flag test.
 HARN  = tests/mr_decode.c
-PLAY  = amiga/mrplay.c core/mr_media_clock.c core/mr_play_options.c amiga/mr_akiko.c amiga/display.c amiga/display_cgx.c \
+PLAY  = amiga/mrplay.c amiga/chat_task.c core/mr_twitch_chat.c core/mr_emotes.c core/mr_lodepng.c core/mr_media_clock.c core/mr_play_options.c core/mr_srt.c amiga/mr_resume.c amiga/mr_akiko.c amiga/display.c amiga/chat_window.c amiga/display_cgx.c \
         amiga/display_p96.c amiga/display_p96pip.c amiga/display_aga.c amiga/display_aga_window.c amiga/rtg_mode_pick.c amiga/audio.c amiga/audio_paula.c amiga/audio_ahi.c \
         amiga/hls_fetch.c amiga/mr_vc.c \
         audio/mr_audio_decode.c audio/mr_pcm.c
@@ -410,9 +410,9 @@ AMIGA_GCC  ?= $(firstword \
 # Select the 1x1 kernel for the binary's actual CPU.  Kalms explicitly tunes
 # the 040 version for both 68040 and 68060 and warns that it is poor on 020/030,
 # so the baseline build deliberately keeps the established 030 routine.
-ifeq ($(CPU),68030)
+ifneq ($(filter $(CPU),68020 68030),)
 KALMS_1X1_NAME = c2p1x1_8_c5_030
-KALMS_1X1_CPU  = 68030
+KALMS_1X1_CPU  = $(CPU)
 KALMS_CPPFLAGS =
 KALMS_HAM6_OBJ =
 KALMS_BM8_OBJ =
@@ -433,13 +433,12 @@ KALMS_OBJ = $(KALMS_1X1_OBJ) $(KALMS_2X2_OBJ) $(KALMS_HAM6_OBJ) $(KALMS_BM8_OBJ)
 SYNTH_OBJ = build/plm_audio_synth_window_m68k.o
 IDCT_OBJ = build/plm_audio_idct36_m68k.o
 SCALE_OBJ = build/plm_audio_scale_clamp_m68k.o
-# Dedicated 68060 kernels (see each .S file's own header) - dead code on
-# CPU=68030/68040 builds (pl_mpeg.h's dispatch never calls them there), but
-# linked unconditionally same as SYNTH_OBJ/IDCT_OBJ already are on CPU=68060
-# builds, where the reverse is true.
 SYNTH_060_OBJ = build/plm_audio_synth_window_m68k_060.o
-IDCT_060_OBJ = build/plm_audio_idct36_m68k_060.o
-MP2_ASM_OBJ = $(SYNTH_OBJ) $(IDCT_OBJ) $(SCALE_OBJ) $(SYNTH_060_OBJ) $(IDCT_060_OBJ)
+ifeq ($(CPU),68060)
+MP2_ASM_OBJ = $(SYNTH_060_OBJ) $(SCALE_OBJ)
+else
+MP2_ASM_OBJ = $(SYNTH_OBJ) $(IDCT_OBJ) $(SCALE_OBJ)
+endif
 VERSION_HEADER = amiga/mintvid_version.h
 KALMS_VASM ?= $(firstword \
     $(wildcard $(dir $(AMIGA_GCC))vasmm68k_mot) \
@@ -668,6 +667,12 @@ endif
 kalms_c2p_check: check-cc check-kalms $(KALMS_CHECK) $(KALMS_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(KALMS_CHECK) $(KALMS_OBJ) $(LDFLAGS)
 
+bench_mp2: check-cc tools/bench_mp2.c core/pl_mpeg.h $(MP2_ASM_OBJ) \
+           core/mr_mpeg1_blockset_m68k.S core/mr_mpeg1_idct_m68k.S
+	$(CC) $(CFLAGS) $(if $(filter 1,$(MP2_PROFILE)),-DMP2_PROFILE) -o $@ \
+	    tools/bench_mp2.c $(MP2_ASM_OBJ) core/mr_mpeg1_blockset_m68k.S \
+	    core/mr_mpeg1_idct_m68k.S -noixemul -lgcc
+
 ifeq ($(TOOLCHAIN),vbcc)
 # Requires VBCC + vc.config target 'aos68k'. Override CC=... if not on PATH.
 CC      ?= vc
@@ -697,6 +702,7 @@ clean:
 # same directory - MintVID and the -GT set both fail over to loading them
 # from PROGDIR:/beside themselves.
 RELEASE_DIR ?= release
+BUILD_020 ?= 0
 RELEASE_LICENSE_DIR := $(RELEASE_DIR)/LICENSES
 RELEASE_PROGRAMS := MintVID mrplay iptvgui ytgui MintVID-GT iptvgui-GT ytgui-GT mr_decode mrbench
 
@@ -713,8 +719,8 @@ define build_release_cpu
 	else \
 		echo "NOTE: amiga/icons/MintVID.info not found - copy the MintVID icon into $(RELEASE_DIR)/MintVID$(2)/ by hand"; \
 	fi
-	@if [ -f amiga/icons/MintVID$(2).info ]; then \
-		cp amiga/icons/MintVID$(2).info "$(RELEASE_DIR)/MintVID$(2).info"; \
+	@if [ -f amiga/icons/MintVID$(if $(3),$(3),$(2)).info ]; then \
+		cp amiga/icons/MintVID$(if $(3),$(3),$(2)).info "$(RELEASE_DIR)/MintVID$(2).info"; \
 	else \
 		echo "NOTE: amiga/icons/MintVID$(2).info not found - copy the MintVID$(2) drawer icon into $(RELEASE_DIR)/ by hand"; \
 	fi
@@ -737,6 +743,9 @@ release:
 	@# existing release/ from before that change, instead of actually
 	@# reflecting the current build.
 	rm -rf $(RELEASE_DIR)
+ifeq ($(BUILD_020),1)
+	$(call build_release_cpu,68020,020,030)
+endif
 	$(call build_release_cpu,68040,040)
 	$(call build_release_cpu,68060,060)
 	$(call build_release_cpu,68030,030)
@@ -806,9 +815,5 @@ $(SCALE_OBJ): core/plm_audio_scale_clamp_m68k.S
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(SYNTH_060_OBJ): core/plm_audio_synth_window_m68k_060.S
-	mkdir -p build
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(IDCT_060_OBJ): core/plm_audio_idct36_m68k_060.S
 	mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@

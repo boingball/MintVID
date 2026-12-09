@@ -277,7 +277,7 @@ track, subtitles).
 | AVI, QuickTime MOV/MP4, Matroska/MKV and MPEG-TS/M2TS demuxers | ✅ packet-streamed from disk or HTTP(S); no whole-file allocation |
 | HTTP/HTTPS URL input | ✅ redirects, byte-range seeking and 256 KiB rewind cache |
 | Public YouTube URLs | ✅ live HLS plus experimental muxed 360p/720p H.264/AAC playback for compatible uploads |
-| Twitch live channels | 🧪 experimental: the controllers' **Twitch** button, or `https://www.twitch.tv/<channel>`; in software or with PiStorm VideoCore decoding. Small channels Twitch only streams at full size can't be played |
+| Twitch live channels | 🧪 experimental: the controllers' **Twitch** button, with favourites, or `https://www.twitch.tv/<channel>`; **Chat** (`--twitch-chat`) shows the channel's chat under the picture on a native AGA full screen, and in a separate **MintVID chat** window on the Workbench screen with RTG, the AGA window modes and PiStorm (VideoCore, window) (closing that window turns chat off for the rest of the video). It is read-only and needs no account. **Emotes** (`--twitch-emotes`) adds the channel's Twitch emotes: they are fetched before playback, for up to a minute, and kept in the `Emotes` drawer. The chat window shows them on a Workbench deeper than 256 colours; elsewhere they stay as words; in software or with PiStorm VideoCore decoding. Small channels Twitch only streams at full size can't be played |
 | YouTube search | ✅ no-key ReAction and OS 3.0 GadTools browsers; All/Videos/Live/Shorts/Hashtags modes and native playback handoff |
 | Cinepak (CVID) decoder | ✅ ffmpeg-validated (AVI + MOV) |
 | Microsoft Video 1 — MSVC/CRAM AVI | ✅ native 8/16-bit RGB24 decoder; compatible WHAM streams accepted |
@@ -289,8 +289,8 @@ track, subtitles).
 | MPEG-2 Main Profile video | ✅ libmpeg2; TS + B-frames ffmpeg-validated |
 | H.264 High Profile (`avc1`, CABAC, B-frames) | ✅ libavc; ffmpeg-validated |
 | MPEG-TS/M2TS MPEG-1/2 or H.264 + AAC/MP2/AC-3 | ✅ ADTS or LATM AAC; 188/192-byte packets; ffmpeg-validated |
-| Matroska/MKV | ✅ H.264/MPEG-4/MPEG-2/MJPEG video; AAC/MP3/MP2/AC-3/PCM audio; common lacing supported |
-| Raw MJPEG + raw MPEG-4 Visual streams | ✅ |
+| Matroska/MKV | ✅ H.264/MPEG-4/MPEG-1/MPEG-2/MJPEG video; AAC/MP3/MP2/AC-3/PCM audio; common lacing supported |
+| Local MPEG-1/2 elementary video, raw MJPEG and raw MPEG-4 Visual | ✅ |
 | DV (IEC 61834/SMPTE 314M) — PAL 4:2:0 and NTSC/DVCPRO 4:1:1 | ✅ native decoder (libdv-derived); ffmpeg-validated; Quality/Fast (DC-only, ~1.9x) speed modes |
 | Amiga RTG / AGA output | ✅ |
 | VideoCore decoding (PiStorm, `videocodec.library`) | ✅ H.264 and MJPEG on the Raspberry Pi's VPU, scaled and converted to the screen's format; software fallback; hardware-validated on a Pi 4 |
@@ -311,6 +311,26 @@ continues to build the lighter codecs without libavc.
 `mrplay` carries a `$STACK:320000` AmigaOS stack cookie because libavc needs
 substantially more stack than the classic Shell default. On systems that do
 not honour stack cookies, run `Stack 320000` before starting the player.
+
+### Native playback options
+
+- `--h264-speed=adaptive` measures what each picture costs and lowers the
+  H.264 quality as far as needed, down to keyframes only, so the sound keeps
+  playing. A very slow start also selects mono, low-rate sound.
+- `--srt=FILE` loads a local SubRip file and draws captions in a band below
+  the video. Use Amiga display-encoding text. AGA captions use a dedicated
+  screen, and RTG captions use the ordinary RTG display path.
+- `--audio-track=N` selects a supported Matroska audio track when opening
+  the file. `--info` shows the number of choices and the selected track's
+  sample rate. Track and chapter numbers start at 1.
+- `--chapter=N` opens a seekable Matroska file at the keyframe for that
+  chapter. `[` and `]` move through the chapters during playback.
+- `--resume` remembers where you last stopped a seekable local video in
+  `ENVARC:`. Playback resumes at a keyframe and clears the bookmark when it
+  finishes. An explicit starting chapter takes precedence.
+
+See [Smooth Operator phase 2](docs/smooth-operator-phase2.md) for results
+and the physical hardware acceptance checks.
 
 The normal Amiga build remains 68030-compatible. Optimised 68040 and 68060
 builds can be selected explicitly, or packaged together in `player/release/`:
@@ -426,6 +446,11 @@ buffer the compressed input. What the buffer does depends on the source:
 | Larger local file | The buffer becomes a large read-ahead window, so demuxing goes to AmigaDOS far less often. |
 | Direct/progressive HTTP (including YouTube 360p MP4) | Rewind/read-ahead cache that also soaks up data already waiting on the socket while the CPU decodes. |
 | HLS (IPTV, YouTube HLS) | Bounds a queue of downloaded segments: up to eight ahead for recorded streams, three for live streams. |
+
+`--net-preload` caches direct HTTP or HTTPS files up to 512 KiB before
+playback when the file length is known. This trades startup time for playback
+without network reads. Larger files and incomplete preloads use ordinary
+progressive playback.
 
 `auto` picks 16, 8 or 4 MB from the largest free Fast RAM block while leaving
 24 MB free for the decoder, display, TLS, audio and frame queue; it never goes
@@ -628,10 +653,10 @@ a slow drive takes a long time to start, pick a smaller size or Off.
 **VQ (video quality) modes**
 
 The **VQ** chooser trades picture quality for decode speed. It mostly sets
-H.264's performance mode (`--h264-speed=`). For DV and MPEG-1/2, Quality
-decodes in full and every other choice picks that codec's fast mode: DC-only
-DV (`--dv-speed=fast`) or MPEG-1/2 B-frame skipping (`--mpeg2-speed=fast`).
-Turbo is the default:
+H.264's performance mode (`--h264-speed=`). For DV, Quality and Adaptive
+decode in full, while other choices use DC-only DV. For MPEG-1/2, Quality
+keeps every picture, Turbo+ skips B pictures, and the other modes skip
+B pictures when playback falls behind. Turbo is the default.
 
 | Mode | H.264 decoder policy | When to use it |
 |------|----------------------|----------------|
@@ -641,12 +666,13 @@ Turbo is the default:
 | **Fast** | Balanced plus bilinear rather than six-tap interpolation; keeps every frame. | Prefer this when avoiding deliberate frame skips matters more than maximum speed. |
 | **Turbo** | Fast policy plus B-frame skipping. | The default: extra speed while preserving the P-frame reference chain. |
 | **Turbo+** | Skips both P- and B-frames. | Last-resort keyframe/slideshow mode; not recommended for normal viewing. |
-| **Smoosh** | Turbo, plus P/B pictures that are already late are not decoded. | Streams with no B-frames, such as YouTube 360p. Motion smears until the next keyframe, but the video keeps moving and audio comes first. |
+| **Smoosh** | Turbo, plus P/B pictures that are already late are not decoded. | Twitch 160p on a 68060, and other small streams. The Twitch window's **060 fast** uses it unless VQ is Adaptive or Turbo+. Motion smears until the next keyframe, but the video keeps moving and audio comes first. |
+| **Adaptive** | Starts at Quality and steps down to Fast, Turbo, Smoosh and then keyframes only (Turbo+) when the CPU cannot keep up. Steps back up after a calm spell. If the first pictures are very slow, it also switches to mono, low-rate sound before playback starts. | When you do not want to choose, such as YouTube 360p on a 68060. |
 
-Every mode from Balanced down also disables deblocking on keyframes: leaving
+Balanced, Fast, Turbo, Turbo+ and Smoosh also disable deblocking on keyframes: leaving
 some pictures undegraded made the decoder filter the others against stale
 per-macroblock deblocking parameters, which was both wrong and slow enough that
-Fast ran *slower* than Quality. Every mode below Quality is markedly faster
+Fast ran *slower* than Quality. Those modes are markedly faster
 than in 1.2.0; measured on a 320x180 CABAC stream, Fast by 53%, Turbo by 49%
 and Balanced by 30%, with Quality itself 8% faster at bit-identical output.
 
@@ -676,7 +702,10 @@ ReAction and GadTools controllers now remember the last drawer a video was
 picked from (`ENVARC:MintVID.lastdir`) and reopen there next time. On launch, `mrplay`
 also reports the container type, video codec/FourCC, dimensions, frame rate and
 audio format to its console, which is useful metadata when testing unfamiliar
-files. Once a file starts playing, the same Info: field also mirrors a live
+files. Run `mrplay file.mkv --info` to inspect the container, video resolution,
+frame rate, audio sample rate, channel count and seek availability without
+starting playback. A registered decoder is a format match. Individual streams
+can still use unsupported codec options. Once a file starts playing, the same Info: field also mirrors a live
 playhead - `H:MM:SS`/`M:SS` in the current stream's own timeline, refreshed
 about once a second - for local files and any stream played through the
 IPTV/YouTube browsers, so seeking with cursor left/right shows where you

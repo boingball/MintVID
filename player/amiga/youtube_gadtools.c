@@ -178,10 +178,15 @@ static int player_running(void)
     return yes;
 }
 
+/* Set at launch. The player's last message is also kept in T:, so a failure
+ * is shown even if its port closed before this window next looked. */
+static int final_status_pending;
+
 static int stop_player(void)
 {
     struct MsgPort *port;
     int had, waited;
+    final_status_pending = 0;
     Forbid();
     port = FindPort((CONST_STRPTR)MR_IPTV_PLAYER_PORT);
     if (port) Signal(port->mp_SigTask, SIGBREAKF_CTRL_F);
@@ -210,6 +215,7 @@ static int start_video(ytgt *app, const mr_youtube_search_result *video)
     }
     stop_player();
     if (player_running()) return 0;
+    mr_player_status_clear_snapshot();
     seglist = mr_load_external_player(&app->options, args, sizeof(args),
                                       url, NULL, NULL);
     if (!seglist) seglist = LoadSeg((CONST_STRPTR)"PROGDIR:mrplay");
@@ -255,6 +261,7 @@ static int start_video(ytgt *app, const mr_youtube_search_result *video)
         if (nil) Close(nil);
         UnLoadSeg(seglist);
     }
+    final_status_pending = process != NULL;
     return process != NULL;
 }
 
@@ -491,9 +498,16 @@ static void poll_status(ytgt *app)
 {
     mr_player_status ps;
     char line[300];
-    if (!mr_player_status_read(&ps)) { app->status_seq = 0; return; }
-    if (ps.seq == app->status_seq) return;
-    app->status_seq = ps.seq;
+    if (!mr_player_status_read(&ps)) {
+        app->status_seq = 0;
+        if (!final_status_pending || !mr_player_status_read_final(&ps)) return;
+    } else {
+        if (ps.seq == app->status_seq) return;
+        app->status_seq = ps.seq;
+    }
+    if (ps.state == MR_PLAYER_STATE_UNSUPPORTED ||
+        ps.state == MR_PLAYER_STATE_ERROR || ps.state == MR_PLAYER_STATE_ENDED)
+        final_status_pending = 0;
     if (ps.state == MR_PLAYER_STATE_PLAYING)
         snprintf(line, sizeof(line), "Playing%s%s%s%s", ps.codec[0] ? " (" : "",
                  ps.codec, ps.codec[0] ? "): " : "", ps.text);

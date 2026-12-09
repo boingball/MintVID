@@ -78,6 +78,8 @@ static mr_source *hls_open(const char *url, const mr_http_options *options,
 
 typedef struct {
     char   **segs;        /* resolved segment URLs                            */
+    unsigned char *seg_is_map; /* EXT-X-MAP header rather than media          */
+    char    *last_map;    /* the last EXT-X-MAP queued, NULL if none          */
     size_t   nsegs;
     size_t   cap;         /* allocated slots in segs (seg_start holds cap + 1)*/
     size_t  *seg_start;   /* concatenated byte offset of each segment (+ end) */
@@ -214,6 +216,11 @@ static int seg_reserve(hls_source *h)
     if (!nss) return 0;
     if (!h->cap) nss[0] = 0;
     h->seg_start = nss;
+    {
+        unsigned char *nm = (unsigned char *)realloc(h->seg_is_map, nc);
+        if (!nm) return 0;
+        h->seg_is_map = nm;
+    }
     h->cap = nc;
     return 1;
 }
@@ -224,6 +231,7 @@ static int append_seg(hls_source *h, const char *url)
     h->segs[h->nsegs] = (char *)malloc(strlen(url) + 1);
     if (!h->segs[h->nsegs]) return 0;
     strcpy(h->segs[h->nsegs], url);
+    h->seg_is_map[h->nsegs] = 0;
     h->nsegs++;
     return 1;
 }
@@ -278,12 +286,27 @@ static mr_source *hls_open_buffered(const char *url,
  * playlist, which prevents a refresh from re-queueing the discarded entries. */
 static void keep_live_tail(hls_source *h, size_t keep)
 {
-    size_t drop, i;
-    if (!keep || h->nsegs <= keep) return;
-    drop = h->nsegs - keep;
+    size_t drop = h->nsegs, i, media = 0;
+    if (!keep) return;
+    while (drop && media < keep)
+        if (!h->seg_is_map[--drop]) media++;
+    /* Fragmented MP4 needs the header in force at the first kept segment. */
+    for (i = drop + 1; i-- > 0; )
+        if (i < h->nsegs && h->seg_is_map[i]) {
+            if (i < drop) {
+                char *map = h->segs[i];
+                h->segs[i] = h->segs[--drop];
+                h->segs[drop] = map;
+                h->seg_is_map[i] = h->seg_is_map[drop];
+                h->seg_is_map[drop] = 1;
+            }
+            break;
+        }
+    if (!drop) return;
     for (i = 0; i < drop; i++) free(h->segs[i]);
-    memmove(h->segs, h->segs + drop, keep * sizeof *h->segs);
-    h->nsegs = keep;
+    memmove(h->segs, h->segs + drop, (h->nsegs - drop) * sizeof *h->segs);
+    memmove(h->seg_is_map, h->seg_is_map + drop, h->nsegs - drop);
+    h->nsegs -= drop;
     h->discovered = 0;
     h->seg_start[0] = 0;
 }
@@ -369,15 +392,30 @@ static int pick_variant(char *text, const char *base_url,
 static mr_status merge_playlist(char *text, const char *base_url,
                                 hls_source *h, int *added)
 {
-    char line[HLS_URL_MAX], resolved[HLS_URL_MAX];
+    char line[HLS_URL_MAX], resolved[HLS_URL_MAX], map[HLS_URL_MAX];
     char *p = text;
     unsigned long media_seq = 0, idx = 0;
     int endlist = 0, vod = 0;
     *added = 0;
+    map[0] = 0;
     while ((p = next_line(p, line, sizeof line)) != NULL) {
         if (starts(line, "#EXT-X-KEY") && !strstr(line, "METHOD=NONE")) {
             mr_source_set_error("encrypted HLS (EXT-X-KEY) is not supported");
             return MR_EUNSUPPORTED;
+        }
+        if (starts(line, "#EXT-X-MAP:")) {
+            /* The header that fragmented MP4 segments need in front. */
+            char *uri = strstr(line, "URI=\""), *quote;
+            if (strstr(line, "BYTERANGE=")) {
+                mr_source_set_error("HLS byte-range headers are not supported");
+                return MR_EUNSUPPORTED;
+            }
+            if (uri && (quote = strchr(uri + 5, '"')) != NULL) {
+                *quote = 0;
+                if (!mr_http_resolve_url(base_url, uri + 5, map, sizeof map))
+                    map[0] = 0;
+            }
+            continue;
         }
         if (starts(line, "#EXT-X-MEDIA-SEQUENCE:")) {
             media_seq = strtoul(line + strlen("#EXT-X-MEDIA-SEQUENCE:"),
@@ -399,6 +437,14 @@ static mr_status merge_playlist(char *text, const char *base_url,
             if (seq < h->next_seq) continue;           /* already queued       */
             if (!mr_http_resolve_url(base_url, line, resolved, sizeof resolved))
                 continue;
+            if (map[0] && (!h->last_map || strcmp(h->last_map, map))) {
+                char *copy = (char *)malloc(strlen(map) + 1);
+                if (!copy || !append_seg(h, map)) { free(copy); return MR_ENOMEM; }
+                h->seg_is_map[h->nsegs - 1] = 1;
+                strcpy(copy, map);
+                free(h->last_map);
+                h->last_map = copy;
+            }
             if (!append_seg(h, resolved)) return MR_ENOMEM;
             h->next_seq = seq + 1;
             (*added)++;
@@ -671,6 +717,8 @@ static void hls_close(void *opaque)
     if (h->cur) mr_source_close(h->cur);
     for (i = 0; i < h->nsegs; i++) free(h->segs[i]);
     free(h->segs);
+    free(h->seg_is_map);
+    free(h->last_map);
     free(h->seg_start);
     free(h->playlist_url);
     free(h);

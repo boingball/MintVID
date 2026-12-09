@@ -62,6 +62,9 @@
                            MR_HTTP_REFERER_MAX + 1536)
 #define HTTP_DEFAULT_USER_AGENT "MintVID/0.1 AmigaOS"
 #define HTTP_CHUNK_LINE_MAX 128
+#define HTTP_PRELOAD_LIMIT (512UL * 1024)
+#define HTTP_PRELOAD_RESUMES 32
+#define HTTP_BUFFERED_RESUMES 8
 /* Read-ahead / rewind window. Presentation-order delivery makes streaming
  * alternate reads between a file's video-chunk and audio-chunk regions, and the
  * proactive drain below keeps this window filled forward so playback runs from
@@ -313,7 +316,32 @@ typedef struct {
     size_t cache_len;
     size_t max_read;            /* highest byte the demuxer has asked for      */
     int interrupted;            /* cooperative service hook requested abort    */
+    int may_keep;               /* the server leaves this connection open      */
+    int reused;                 /* this connection served an earlier fetch     */
 } http_source;
+
+/* The connection of the last complete fetch, kept for the next one to the same
+ * server. A live stream fetches a segment every two seconds or so, and even a
+ * resumed TLS handshake took an emulated 68060 half a second each time.
+ *
+ * There is only one, and it is closed before any other is opened: two HTTPS
+ * connections at once are what the AmiSSL design here rules out. It belongs to
+ * the task that opened it, as everything in bsdsocket.library does. */
+#define HTTP_KEEP_SECONDS 20
+static struct {
+    int used, sock, tls;
+    char host[HTTP_HOST_MAX];
+    unsigned short port;
+    clock_t since;
+#if MR_HTTP_HAVE_TLS
+    SSL *ssl;
+#endif
+#if MR_HTTP_AMIGA
+    struct Task *task;
+#endif
+} g_kept;
+
+static void close_kept(void);
 
 static int copy_header_value(char *out, size_t cap, const char *value,
                              const char *name)
@@ -534,6 +562,7 @@ int mr_http_resolve_url(const char *base_url, const char *rel,
  * on a normal exit. */
 static void http_platform_shutdown(void)
 {
+    close_kept();
 #if MR_HTTP_HAVE_TLS
     clear_tls_sessions();
     if (g_tls_inited) {
@@ -612,11 +641,23 @@ unsigned long mr_http_progress_read(char *out, size_t cap)
 
 static mr_http_service_fn g_http_service;
 static void              *g_http_service_opaque;
+static mr_http_service_fn g_http_cancel_probe;
 
 void mr_http_set_service(mr_http_service_fn fn, void *opaque)
 {
     g_http_service = fn;
     g_http_service_opaque = opaque;
+}
+
+void mr_http_set_cancel_probe(mr_http_service_fn fn)
+{
+    g_http_cancel_probe = fn;
+}
+
+static int http_service_cancelled(void)
+{
+    return (g_http_cancel_probe && g_http_cancel_probe(NULL)) ||
+           (g_http_service && g_http_service(g_http_service_opaque));
 }
 
 /* Fetch override + prefetch hint (see mr_http.h). Lets a platform route every
@@ -819,6 +860,127 @@ static unsigned char cached_tls_sessions(void)
 }
 #endif
 
+#if MR_HTTP_HAVE_TLS
+static void free_ssl(SSL *ssl)
+{
+    BIO *rbio, *wbio;
+    SSL_set_shutdown(ssl, SSL_SENT_SHUTDOWN);
+    rbio = SSL_get_rbio(ssl);
+    wbio = SSL_get_wbio(ssl);
+    if (rbio) BIO_set_close(rbio, BIO_NOCLOSE);
+    if (wbio && wbio != rbio) BIO_set_close(wbio, BIO_NOCLOSE);
+    SSL_free(ssl);
+}
+#endif
+
+static int kept_is_ours(void)
+{
+#if MR_HTTP_AMIGA
+    return g_kept.used && g_kept.task == FindTask(NULL);
+#else
+    return g_kept.used;
+#endif
+}
+
+static void close_kept(void)
+{
+    if (!kept_is_ours()) return;
+#if MR_HTTP_HAVE_TLS
+    if (g_kept.ssl) free_ssl(g_kept.ssl);
+    g_kept.ssl = NULL;
+#endif
+#if MR_HTTP_AMIGA
+    CloseSocket(g_kept.sock);
+#else
+    close(g_kept.sock);
+#endif
+    g_kept.used = 0;
+}
+
+/* After a complete response: leave the connection for the next fetch. Its TLS
+ * session is remembered now, so that closing it later needs nothing more. */
+static void keep_connection(http_source *h)
+{
+    const char *host = h->parsed_url.host;
+    if (g_kept.used || !h->may_keep || !h->socket_ready || h->interrupted ||
+        h->prefetch_pos != h->prefetch_len ||
+        (h->chunked ? !h->chunk_done
+                    : !h->response_left_known || h->response_left))
+        return;
+#if MR_HTTP_HAVE_TLS
+    if (h->using_tls) {
+        mr_http_conn_trace *t = conn_trace_slot(h->trace_seq);
+        int stored;
+        if (SSL_pending(h->ssl) > 0) return;
+        stored = remember_tls_session(h);
+        if (t && t->close == MR_HTTP_CLOSE_OPEN) {
+            t->close = (unsigned char)stored;
+            t->cached = cached_tls_sessions();
+        }
+    }
+    g_kept.ssl = h->ssl;
+    h->ssl = NULL;
+    h->trace_seq = 0;
+#endif
+#if MR_HTTP_AMIGA
+    g_kept.task = FindTask(NULL);
+#endif
+    g_kept.sock = h->sock;
+    g_kept.tls = h->using_tls;
+    g_kept.port = h->parsed_url.port;
+    strcpy(g_kept.host, host);
+    g_kept.since = clock();
+    g_kept.used = 1;
+    h->sock = -1;
+    h->socket_ready = 0;
+    h->using_tls = 0;
+}
+
+/* Gives h the kept connection if it leads to url and still looks open, and
+ * closes it otherwise. Anything to read on an idle connection can only be its
+ * end. One the server closes just now fails at the first read instead, and
+ * begin_response() then connects afresh. */
+static int take_kept(http_source *h, const http_url *url)
+{
+    fd_set rf;
+    struct timeval tv;
+    int ready;
+    h->reused = 0;
+    if (!kept_is_ours()) return 0;
+    if (!h->bounded_fetch || url->port != g_kept.port ||
+        url->tls != g_kept.tls || strcmp(url->host, g_kept.host) ||
+        http_ms_since(g_kept.since) > HTTP_KEEP_SECONDS * 1000UL) {
+        close_kept();
+        return 0;
+    }
+    FD_ZERO(&rf);
+    FD_SET(g_kept.sock, &rf);
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+#if MR_HTTP_AMIGA
+    ready = WaitSelect(g_kept.sock + 1, &rf, NULL, NULL, &tv, NULL);
+#else
+    ready = select(g_kept.sock + 1, &rf, NULL, NULL, &tv);
+#endif
+    if (ready) {
+        close_kept();
+        return 0;
+    }
+    h->sock = g_kept.sock;
+    h->socket_ready = 1;
+    h->using_tls = g_kept.tls;
+#if MR_HTTP_HAVE_TLS
+    h->ssl = g_kept.ssl;
+    g_kept.ssl = NULL;
+    strcpy(h->tls_host, g_kept.host);
+    h->tls_port = g_kept.port;
+#endif
+    g_kept.used = 0;
+    h->reused = 1;
+    g_http_timing.kept++;
+    return 1;
+}
+
 static void close_connection(http_source *h, int healthy)
 {
 #if MR_HTTP_HAVE_TLS
@@ -841,13 +1003,7 @@ static void close_connection(http_source *h, int healthy)
         } else
 #endif
         {
-            BIO *rbio, *wbio;
-            SSL_set_shutdown(h->ssl, SSL_SENT_SHUTDOWN);
-            rbio = SSL_get_rbio(h->ssl);
-            wbio = SSL_get_wbio(h->ssl);
-            if (rbio) BIO_set_close(rbio, BIO_NOCLOSE);
-            if (wbio && wbio != rbio) BIO_set_close(wbio, BIO_NOCLOSE);
-            SSL_free(h->ssl);
+            free_ssl(h->ssl);
             h->ssl = NULL;
         }
     }
@@ -939,7 +1095,7 @@ static int connect_with_timeout(int sock, const struct sockaddr *addr,
     for (tries = 0; tries < budget; tries++) {
         int cr = connect(sock, addr, addrlen);
         if (cr == 0 || connect_last_errno() == EISCONN) { ok = 1; break; }
-        if (g_http_service && g_http_service(g_http_service_opaque)) {
+        if (http_service_cancelled()) {
             ok = -1;                            /* caller asked to abort        */
             break;
         }
@@ -1041,6 +1197,7 @@ static int connect_socket(http_source *h, const http_url *url)
     unsigned char addr[4];
     int from_cache = 0;
     clock_t phase = clock();
+    if (take_kept(h, url)) return 1;
     g_http_timing.connects++;
     if (g_dns_valid && !strcmp(g_dns_host, url->host) &&
         http_ms_since(g_dns_time) < HTTP_DNS_CACHE_SECONDS * 1000UL) {
@@ -1215,7 +1372,7 @@ static int net_read_some(http_source *h, void *buf, size_t len)
      * for as long as twenty seconds.  Slice that idle wait when a player
      * service hook is installed: Intuition messages, Paula and queued video
      * then keep moving even when the CDN temporarily sends no bytes. */
-    if (g_http_service) {
+    if (g_http_service || g_http_cancel_probe) {
         int slices;
         for (slices = 0; slices < 200; slices++) {
             fd_set rf;
@@ -1224,7 +1381,7 @@ static int net_read_some(http_source *h, void *buf, size_t len)
 #if MR_HTTP_HAVE_TLS
             if (h->using_tls && h->ssl && SSL_pending(h->ssl) > 0) break;
 #endif
-            if (g_http_service(g_http_service_opaque)) {
+            if (http_service_cancelled()) {
                 h->interrupted = 1;
                 mr_source_set_error("HTTP read interrupted");
                 return 0;
@@ -1452,7 +1609,13 @@ static int read_headers(http_source *h, size_t *header_len)
     while (used < sizeof h->header) {
         int n = net_read_some(h, h->header + used, sizeof h->header - used);
         if (n <= 0) {
-            mr_source_set_error("HTTP server closed before response headers");
+            const char *reason = mr_source_last_error();
+            if (n < 0 || !reason ||
+                (strcmp(reason, "HTTP read timed out") &&
+                 strcmp(reason, "HTTP read interrupted")))
+                mr_source_set_error(n < 0 ? "HTTP response header read failed" :
+                                    "HTTP server closed before response headers");
+            mr_http_progress("Header read failed for %s", h->parsed_url.host);
             return 0;
         }
         used += (size_t)n;
@@ -1466,6 +1629,7 @@ static int read_headers(http_source *h, size_t *header_len)
     *header_len = (size_t)end;
     h->prefetch_pos = (size_t)end;
     h->prefetch_len = used;
+    mr_http_progress("Reading response from %s...", h->parsed_url.host);
     return 1;
 }
 
@@ -1581,6 +1745,7 @@ static int begin_response(http_source *h, size_t offset)
         char host_header[HTTP_HOST_MAX + 16];
         char range_header[64];
         char content_length[64], content_range[128], transfer[64];
+        char connection[64];
         size_t header_len, response_len = 0, content_length_value = 0;
         size_t range_start = 0, range_last = 0, total = 0;
         int status, n, default_port, have_content_length, chunked;
@@ -1623,9 +1788,10 @@ static int begin_response(http_source *h, size_t offset)
                      "Accept: */*\r\n"
                      "Accept-Encoding: identity\r\n"
                      "%s"
-                     "Connection: close\r\n"
+                     "Connection: %s\r\n"
                      "\r\n",
-                     url->path, host_header, option_headers, range_header);
+                     url->path, host_header, option_headers, range_header,
+                     h->bounded_fetch ? "keep-alive" : "close");
         if (n <= 0 || (size_t)n >= sizeof h->request) {
             mr_source_set_error("HTTP request is too large");
             close_connection(h, 1);
@@ -1633,9 +1799,19 @@ static int begin_response(http_source *h, size_t offset)
         }
         if (!net_write_all(h, h->request, (size_t)n) ||
             !read_headers(h, &header_len)) {
+            int again = h->reused && !h->interrupted;
             close_connection(h, 0);
-            return 0;
+            if (!again) return 0;
+            /* The server had ended the kept connection. Nothing is kept now,
+             * so this pass opens a new one. */
+            redirects--;
+            continue;
         }
+        h->may_keep = h->bounded_fetch &&
+            !ascii_ncasecmp((const char *)h->header, "HTTP/1.1", 8) &&
+            !(header_value(h->header, header_len, "Connection", connection,
+                           sizeof connection) &&
+              contains_nocase(connection, "close"));
         status = response_status(h->header, header_len);
         if (status == 301 || status == 302 || status == 303 ||
             status == 307 || status == 308) {
@@ -1927,7 +2103,7 @@ static int copy_response_bytes(http_source *h, unsigned char *dst, size_t len)
          * its whole duration: the single task services here instead of only
          * after the read returns (when the backlog is already late). Cheap when
          * nothing is due; NULL (host builds) skips it entirely. */
-        if (g_http_service && g_http_service(g_http_service_opaque)) {
+        if (http_service_cancelled()) {
             h->interrupted = 1;
             mr_source_set_error("HTTP read interrupted");
             break;
@@ -2178,12 +2354,45 @@ static void http_close(void *opaque)
     mr_free(h);
 }
 
+/* The existing cache can hold the whole small object. Use the ordinary
+ * Range setup and retry only if the previous response made progress. If
+ * preloading runs out of retries, playback can still use the cached prefix. */
+static int http_preload_small(http_source *h)
+{
+    size_t total = h->total_len, response_start = 0;
+    unsigned resumes = 0;
+    if (!total || total > HTTP_PRELOAD_LIMIT || total > h->cache_cap ||
+        h->streaming || !h->response_left_known) return 0;
+
+    while (h->cache_len < total) {
+        int n = copy_response_bytes(h, h->cache + h->cache_len,
+                                    total - h->cache_len);
+        if (h->interrupted) return -1;
+        if (n > 0) {
+            h->cache_len += (size_t)n;
+            continue;
+        }
+        if (h->cache_len == response_start || resumes == HTTP_PRELOAD_RESUMES)
+            return 0;
+        response_start = h->cache_len;
+        ++resumes;
+        if (!begin_response(h, response_start)) return h->interrupted ? -1 : 0;
+        if (h->total_len != total) {
+            mr_source_set_error("HTTP source changed length during preload");
+            return -1;
+        }
+    }
+    close_connection(h, 1);
+    return 1;
+}
+
 mr_source *mr_http_source_open_ex(const char *url,
                                   const mr_http_options *options)
 {
     http_source *h;
     mr_source *source;
     size_t n, actual_cache;
+    int preloaded = 0;
     if (!url || !*url || strlen(url) >= HTTP_URL_MAX) {
         mr_source_set_error("HTTP URL is empty or too long");
         return NULL;
@@ -2239,11 +2448,16 @@ mr_source *mr_http_source_open_ex(const char *url,
         http_close(h);
         return NULL;
     }
+    if (options && options->preload_small) {
+        preloaded = http_preload_small(h);
+        if (preloaded < 0) { http_close(h); return NULL; }
+    }
     actual_cache = h->cache_cap;
     source = mr_source_create(h,
                               h->streaming ? MR_SOURCE_LEN_UNKNOWN : h->total_len,
                               http_read_at, http_close, h->url);
     mr_source_set_buffer_capacity(source, actual_cache);
+    if (preloaded) mr_source_set_memory_cached(source, 1);
     mr_source_mark_network(source);
     return source;
 }
@@ -2267,7 +2481,8 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
 {
     http_source *h;
     unsigned char *buf = NULL;
-    size_t total = 0, cap = 0;
+    size_t total = 0, cap = 0, resume_offset = 0;
+    unsigned resumes = 0;
     int ok = 0;
     clock_t fetch_start = 0, body_start = 0;
     if (out) *out = NULL;
@@ -2323,6 +2538,7 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
     for (;;) {
         int n;
         size_t want;
+        if (h->response_left_known && !h->response_left) break;
         if (total == cap) {
             unsigned char *grown;
             size_t next;
@@ -2350,7 +2566,19 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
         want = cap - total;
         if (want > 16384) want = 16384;
         n = copy_response_bytes(h, buf + total, want);
-        if (n <= 0) break;
+        if (n <= 0) {
+            /* The HLS worker buffers an entire response. A finite body can
+             * resume within the same allocation, provided every preceding
+             * response transferred some data and Stop has not cancelled it. */
+            if (!h->interrupted && h->response_left_known && h->response_left &&
+                total > resume_offset && resumes < HTTP_BUFFERED_RESUMES &&
+                begin_response(h, total)) {
+                resume_offset = total;
+                ++resumes;
+                continue;
+            }
+            break;
+        }
         /* one line per 32 KB is plenty for a status bar */
         if ((total + (size_t)n) / 32768u != total / 32768u)
             mr_http_progress("Downloading from %s: %lu KB",
@@ -2358,7 +2586,8 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
                              (unsigned long)((total + (size_t)n) / 1024u));
         total += (size_t)n;
     }
-    if (!total || (h->response_left_known && h->response_left) ||
+    if (h->interrupted || !total ||
+        (h->response_left_known && (h->response_left || total != h->total_len)) ||
         (!h->response_left_known && h->chunked && !h->chunk_done)) {
         mr_source_set_error("HTTP text response ended before completion");
         goto done;
@@ -2376,6 +2605,7 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
         if (all > g_http_timing.max_fetch_ms) g_http_timing.max_fetch_ms = all;
     }
 done:
+    if (ok) keep_connection(h);
     platform_close(h);
     mr_free(h);
     mr_free(buf);

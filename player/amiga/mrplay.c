@@ -18,6 +18,8 @@
 #include "../core/mr_http.h"
 #include "../core/mr_youtube.h"
 #include "../core/mr_twitch.h"
+#include "chat_task.h"
+#include "../core/mr_emotes.h"
 #include "hls_fetch.h"
 #include "../core/mr_codec.h"
 #include "../core/mr_cinepak.h"
@@ -28,8 +30,10 @@
 #include "../core/mr_dv.h"
 #include "../core/mr_dither.h"
 #include "../core/mr_media_clock.h"
+#include "../core/mr_srt.h"
 #include "../core/mr_play_options.h"
 #include "../core/mr_micro_rescue.h"
+#include "../core/mr_video_budget.h"
 #include "../core/mr_muldiv64.h"
 #include "../core/mr_yuv.h"
 #include "../core/mr_yuv_dither.h"
@@ -40,6 +44,7 @@
 #include "amiga_display.h"
 #include "mr_audio.h"
 #include "mr_player_status.h"
+#include "mr_resume.h"
 #include "mintvid_version.h"
 #include "mr_tls_pref.h"
 
@@ -51,6 +56,7 @@ MINTVID_DECLARE_VERSION(mrplay_version_tag, "mrplay");
 #include <proto/timer.h>
 #include <clib/alib_protos.h>
 #include <devices/timer.h>
+#include <dos/dosextens.h>
 #include <exec/memory.h>
 #include <exec/nodes.h>
 #include <exec/ports.h>
@@ -224,9 +230,6 @@ static uint64_t skip_trigger_exit_us(unsigned long entry_us)
     uint64_t half = (uint64_t)entry_us / 2u;
     return half < MICRO_RESCUE_EXIT_US ? half : MICRO_RESCUE_EXIT_US;
 }
-/* Smoosh drops late (or audio-starving) P/B pictures, but never more than
- * this long in a row - see smoosh_last_decode_us. */
-#define SMOOSH_MAX_DROP_RUN_US 1000000ULL
 /* How often the scheduler reads input on its own when no frame is queued -
  * see last_idle_poll_us. */
 #define IDLE_EVENT_POLL_US       40000ULL
@@ -273,6 +276,8 @@ static int deferred_player_event;
  * required, not optional, once the HLS fetch worker exists. */
 static struct Task *g_main_task;
 static ULONG status_file_seq;
+static int status_file_available;
+static int final_status_published;
 static int playing_status_published;
 static char playing_status_codec[MR_PLAYER_CODEC_MAX];
 static char playing_status_text[MR_PLAYER_STATUS_TEXT_MAX];
@@ -346,13 +351,35 @@ static void control_port_open(void)
     atexit(control_port_close);
 }
 
-/* Publish a status update for the IPTV controller (no-op if the port was not
- * created). Thin wrapper so call sites read cleanly. */
+static void player_status_file_setup(void)
+{
+    struct Process *process = (struct Process *)FindTask(NULL);
+    APTR window = process->pr_WindowPtr;
+    BPTR directory;
+
+    /* A minimal Shell boot may have no T: assign. Keep live port status
+     * working and avoid a DOS volume requester for an optional snapshot. */
+    process->pr_WindowPtr = (APTR)-1;
+    directory = Lock((CONST_STRPTR)"T:", ACCESS_READ);
+    if (directory) {
+        UnLock(directory);
+        status_file_available = 1;
+        DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_FILE);
+        DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_TMP);
+    }
+    process->pr_WindowPtr = window;
+}
+
+/* The live status port also works when there is no snapshot directory. */
 static void player_status(LONG state, const char *codec, const char *text)
 {
     mr_player_status_snapshot snapshot;
     BPTR file;
+    final_status_published = state == MR_PLAYER_STATE_ERROR ||
+                             state == MR_PLAYER_STATE_UNSUPPORTED ||
+                             state == MR_PLAYER_STATE_ENDED;
     mr_player_status_set(control_block, state, codec, text);
+    if (!status_file_available) return;
     memset(&snapshot, 0, sizeof snapshot);
     snapshot.status.magic = MR_PLAYER_STATUS_MAGIC;
     snapshot.status.seq = ++status_file_seq;
@@ -448,8 +475,58 @@ static void player_update_position(amiga_display *disp, int64_t pts_us)
     display_set_status(disp, title);
 }
 
+static uint64_t monotonic_us(void);
+static uint64_t benchmark_first_picture_begin_us, benchmark_first_picture_us;
+static uint64_t benchmark_seek_begin_us, benchmark_max_seek_us;
+static unsigned benchmark_completed_seeks;
+static int benchmark_video;
+static uint64_t benchmark_last_present_us, benchmark_present_gap_us;
+static uint64_t benchmark_first_pts_us, benchmark_last_pts_us;
+static unsigned long benchmark_timed_pictures;
+static uint64_t benchmark_subtitle_us, benchmark_subtitle_max_us;
+static unsigned long benchmark_subtitle_calls;
+static uint64_t benchmark_pcm_sink_us;
+static unsigned long benchmark_pcm_frames;
+static mr_srt *subtitles;
+
+static void close_subtitles(void)
+{
+    mr_srt_close(subtitles);
+}
+
 static void player_first_frame_presented(amiga_display *disp, int64_t pts_us)
 {
+    uint64_t shown = benchmark_video ? monotonic_us() : 0;
+    if (benchmark_video) {
+        uint64_t gap = shown - benchmark_last_present_us;
+        if (benchmark_last_present_us && gap > benchmark_present_gap_us)
+            benchmark_present_gap_us = gap;
+        benchmark_last_present_us = shown;
+        if (pts_us >= 0) {
+            if (!benchmark_timed_pictures) benchmark_first_pts_us = (uint64_t)pts_us;
+            benchmark_last_pts_us = (uint64_t)pts_us;
+            benchmark_timed_pictures++;
+        }
+    }
+    if (subtitles && pts_us >= 0) {
+        display_show_subtitle(disp, mr_srt_at(subtitles, (uint64_t)pts_us));
+        if (benchmark_video) {
+            uint64_t elapsed = monotonic_us() - shown;
+            benchmark_subtitle_us += elapsed;
+            if (elapsed > benchmark_subtitle_max_us) benchmark_subtitle_max_us = elapsed;
+            benchmark_subtitle_calls++;
+        }
+    }
+    if (benchmark_first_picture_begin_us) {
+        benchmark_first_picture_us = monotonic_us() - benchmark_first_picture_begin_us;
+        benchmark_first_picture_begin_us = 0;
+    }
+    if (benchmark_seek_begin_us) {
+        uint64_t elapsed = monotonic_us() - benchmark_seek_begin_us;
+        benchmark_seek_begin_us = 0;
+        if (elapsed > benchmark_max_seek_us) benchmark_max_seek_us = elapsed;
+        benchmark_completed_seeks++;
+    }
     if (!playing_status_published) {
         playing_status_published = 1;
         player_status(MR_PLAYER_STATE_PLAYING, playing_status_codec,
@@ -522,6 +599,7 @@ static int mrplay_exit(int code)
      * bsdsocket/AmiSSL state. hls_fetch_stop() cannot abandon the worker:
      * its entry point lives in this executable's segment, so main() must not
      * return until that task has acknowledged a complete owner-task cleanup. */
+    chat_stop();
     hls_fetch_stop();
     mr_http_net_shutdown();
     control_port_close();
@@ -709,7 +787,6 @@ typedef struct scheduler_trace {
     video_presenter *presenter;        /* NULL until the scheduler wires it up   */
 } scheduler_trace;
 
-static uint64_t monotonic_us(void);
 static uint64_t video_frame_period_us(uint32_t rate, uint32_t scale);
 
 static void trace_phase(scheduler_trace *trace, const char *phase)
@@ -721,7 +798,11 @@ static void trace_phase(scheduler_trace *trace, const char *phase)
      * reason to pay for a monotonic_us() (ReadEClock + 64-bit divide) on
      * every one of this function's many per-frame call sites when --time
      * was not requested. */
-    if (!trace || !trace->enabled) return;
+    if (!trace) return;
+    if (!trace->enabled) {
+        if (trace->live_diag) trace->phase = phase;
+        return;
+    }
     now = monotonic_us();
     if (trace->phase) {
         trace->previous_phase = trace->phase;
@@ -731,16 +812,40 @@ static void trace_phase(scheduler_trace *trace, const char *phase)
     trace->phase_started_us = now;
 }
 
+static void show_queued_picture(video_presenter *vp, const queued_video *front)
+{
+    if (vp->use_indexed)
+        display_show_indexed(vp->disp, front->rgb, front->width, front->height,
+                             front->stride, front->dirty_y0, front->dirty_y1);
+    else if (vp->codec_fmt >= 0)
+        display_show_native(vp->disp, front->fmt, front->rgb, front->width,
+                            front->height, front->stride, front->dirty_y0,
+                            front->dirty_y1);
+    else if (vp->use_bgr)
+        display_show_bgr24(vp->disp, front->rgb, front->width, front->height,
+                           front->stride, front->dirty_y0, front->dirty_y1);
+    else if (vp->use_rgb565)
+        display_show_rgb565(vp->disp, front->rgb, front->width, front->height,
+                            front->stride, front->dirty_y0, front->dirty_y1);
+    else if (vp->use_yuv422)
+        display_show_yuv422(vp->disp, front->rgb, front->width, front->height,
+                            front->stride, front->dirty_y0, front->dirty_y1);
+    else
+        display_show_rgb(vp->disp, front->rgb, front->width, front->height,
+                         front->stride, front->dirty_y0, front->dirty_y1);
+}
+
 /*
  * Present the queue's front frame if it is due, from inside a service pump.
  *
  * Runs only while the main loop has released the queue (vp->released) for a
- * blocking fetch, so it never contends with the loop's own presentation path.
+ * blocking fetch or decoder call, so it never contends with the loop's own
+ * presentation path.
  * It mirrors the scheduler's media-clock derivation and its "drop frames more
  * than a period overdue, keep the newest" policy, so presenting here looks
  * identical to presenting from the loop - it just happens while the one task is
- * otherwise stuck in recv(). At most one frame is blitted per call; the loop
- * re-reads qhead/qcount when the fetch returns. `presenting` swallows the nested
+ * otherwise waiting on I/O or decoding. At most one frame is blitted per
+ * call. The loop re-reads qhead/qcount on return. `presenting` swallows the nested
  * service call display_show_rgb's own pump triggers.
  */
 static void present_service_frame(video_presenter *vp)
@@ -793,25 +898,7 @@ static void present_service_frame(video_presenter *vp)
         h264_pipeline_stage = 4;
     }
     if (vp->want_time) display_started = monotonic_us();
-    if (vp->use_indexed)
-        display_show_indexed(vp->disp, front->rgb, front->width, front->height,
-                             front->stride, front->dirty_y0, front->dirty_y1);
-    else if (vp->codec_fmt >= 0)
-        display_show_native(vp->disp, front->fmt, front->rgb, front->width,
-                            front->height, front->stride, front->dirty_y0,
-                            front->dirty_y1);
-    else if (vp->use_bgr)
-        display_show_bgr24(vp->disp, front->rgb, front->width, front->height,
-                           front->stride, front->dirty_y0, front->dirty_y1);
-    else if (vp->use_rgb565)
-        display_show_rgb565(vp->disp, front->rgb, front->width, front->height,
-                            front->stride, front->dirty_y0, front->dirty_y1);
-    else if (vp->use_yuv422)
-        display_show_yuv422(vp->disp, front->rgb, front->width, front->height,
-                            front->stride, front->dirty_y0, front->dirty_y1);
-    else
-        display_show_rgb(vp->disp, front->rgb, front->width, front->height,
-                         front->stride, front->dirty_y0, front->dirty_y1);
+    show_queued_picture(vp, front);
     player_first_frame_presented(vp->disp, (int64_t)front->pts_us);
     if (h264_pipeline_diag_enabled && h264_pipeline_stage < 5) {
         h264_pipeline_checkpoint_player("post-display-service",
@@ -848,11 +935,11 @@ static void live_diag_report(scheduler_trace *trace, const char *tag)
     video_presenter *vp;
     if (!trace || !trace->live_diag) return;
     vp = trace->presenter;
-    printf("live-diag: %s qcount=%d audio-buffered=%lu ms decoded=%u "
+    printf("live-diag: %s phase=%s qcount=%d audio-buffered=%lu ms decoded=%u "
            "queued=%u presented=%u dropped=%u "
            "skip-queue-full=%u skip-pts-late=%u skip-micro-rescue=%u "
            "playback-started=%d\n",
-           tag,
+           tag, trace->phase ? trace->phase : "startup",
            vp && vp->qcount ? *vp->qcount : -1,
            trace->audio ? audio_buffered_ms(trace->audio) : 0UL,
            vp && vp->stats ? vp->stats->decoded : 0U,
@@ -1596,12 +1683,60 @@ static long frame_ticks(unsigned long rate, unsigned long scale)
 static void decoded_audio_sink(void *user, const int16_t *pcm,
                                unsigned frames, unsigned channels)
 {
+    uint64_t start = benchmark_video ? monotonic_us() : 0;
     audio_write_s16((mr_audio *)user, (const short *)pcm, frames,
                     (int)channels);
+    if (benchmark_video) {
+        benchmark_pcm_sink_us += monotonic_us() - start;
+        benchmark_pcm_frames += frames;
+    }
+}
+
+#define H264_ADAPTIVE (-2)
+static mr_adaptive g_adaptive;
+static mr_video_budget g_video_budget;
+/* What showing one picture took, added to the next decode's cost. */
+static unsigned long g_show_us;
+
+static int parse_media_index(const char *value, unsigned *index)
+{
+    char *end;
+    unsigned long n;
+    if (*value < '1' || *value > '9') return 0;
+    n = strtoul(value, &end, 10);
+    if (*end || n > 65535) return 0;
+    *index = (unsigned)n;
+    return 1;
+}
+
+static int chapter_target(const mr_demux *dx, uint64_t current, int forward,
+                          uint64_t *target)
+{
+    uint64_t prior = 0, start;
+    unsigned i;
+    int found = 0;
+    for (i = 0; mr_demux_chapter_time(dx, i, &start); ++i) {
+        if (start > current) {
+            if (forward) { *target = start; return 1; }
+            break;
+        }
+        if (!forward && (current - start > 750000 || !found)) {
+            prior = start;
+            found = 1;
+        }
+    }
+    if (found) *target = prior;
+    return found;
 }
 
 static mr_h264_speed_mode effective_h264_speed(int requested)
 {
+    if (requested == H264_ADAPTIVE)
+        return g_adaptive.level == MR_ADAPTIVE_KEYFRAMES ? MR_H264_SPEED_TURBO_PLUS :
+               g_adaptive.level == MR_ADAPTIVE_SMOOSH ? MR_H264_SPEED_SMOOSH :
+               g_adaptive.level == MR_ADAPTIVE_TURBO ? MR_H264_SPEED_TURBO :
+               g_adaptive.level == MR_ADAPTIVE_FAST ? MR_H264_SPEED_FAST :
+                                                      MR_H264_SPEED_QUALITY;
     if (requested == MR_H264_SPEED_QUALITY ||
         requested == MR_H264_SPEED_BALANCED ||
         requested == MR_H264_SPEED_FAST ||
@@ -1629,9 +1764,10 @@ static int apply_h264_speed(mr_decoder *dec, int requested, int verbose)
            mode == MR_H264_SPEED_FAST ? "Fast (bilinear MC)" :
            mode == MR_H264_SPEED_BALANCED ? "Balanced" : "Quality";
     if (!mr_h264_set_speed_mode(dec, mode)) return 0;
-    if (verbose || requested < 0)
+    if (verbose || requested == -1)
         printf("H.264 performance: %s%s\n", name,
-               requested < 0 ? " (automatic)" : "");
+               requested == -1 ? " (automatic)" :
+               requested == H264_ADAPTIVE ? " (Adaptive)" : "");
     return 1;
 }
 
@@ -1730,22 +1866,63 @@ static int control_signal_event(amiga_display *disp)
     return MR_EV_NONE;
 }
 
+static int chat_cols, chat_rows;      /* 0: no chat on this screen */
+static mr_emotes chat_emote_set;
+static mr_chat_emotes chat_emote_use;
+static unsigned long chat_draws;
+static uint64_t chat_draw_us;
+
+/* Runs for every input poll. The chat task lets messages gather for a second,
+ * which also limits the redraws; one takes about 20 ms on an emulated 68060. */
+static void service_chat(amiga_display *disp)
+{
+    static mr_chat_log log;
+    static mr_chat_row rows[MR_CHAT_ROWS_MAX];
+    static unsigned long seen;
+    uint64_t start;
+    if (!chat_rows || chat_updates == seen) return;
+    seen = chat_updates;
+    start = monotonic_us();
+    chat_read(&log);
+    display_show_chat(disp, rows,
+                      mr_chat_layout(&log, chat_cols, chat_rows,
+                                     &chat_emote_use, rows),
+                      &chat_emote_set);
+    chat_draws++;
+    chat_draw_us += monotonic_us() - start;
+}
+
+static int find_chat_emote(const void *set, const char *word, size_t n)
+{
+    return mr_emotes_find((const mr_emotes *)set, word, n);
+}
+
+static int player_poll_event(amiga_display *disp)
+{
+    int ev = control_signal_event(disp);
+    service_chat(disp);
+    if (ev == MR_EV_NONE) ev = display_poll_event(disp);
+    if (ev == MR_EV_VOLUME_UP) { apply_volume_step(8); return MR_EV_NONE; }
+    if (ev == MR_EV_VOLUME_DOWN) { apply_volume_step(-8); return MR_EV_NONE; }
+    return ev;
+}
+
 static int player_event(amiga_display *disp)
 {
-    int ev;
-    if (deferred_player_event != MR_EV_NONE) {
-        ev = deferred_player_event;
-        deferred_player_event = MR_EV_NONE;
-    } else {
-        ev = control_signal_event(disp);
-    }
-    if (ev == MR_EV_NONE) ev = display_poll_event(disp);
-    /* Volume is applied here, not returned to the many playback loops below -
-     * none of them need to know a volume key was pressed, only that nothing
-     * else happened this poll. */
-    if (ev == MR_EV_VOLUME_UP) { apply_volume_step(8); ev = MR_EV_NONE; }
-    else if (ev == MR_EV_VOLUME_DOWN) { apply_volume_step(-8); ev = MR_EV_NONE; }
-    return ev;
+    int ev = deferred_player_event;
+    deferred_player_event = MR_EV_NONE;
+    return ev == MR_EV_NONE ? player_poll_event(disp) : ev;
+}
+
+/* IO and refill loops may stop for quit, but only the playback scheduler
+ * consumes a pending pause or seek. Quit always takes precedence. */
+static int player_defer_event(amiga_display *disp)
+{
+    int ev = player_poll_event(disp);
+    if (ev != MR_EV_NONE &&
+        (deferred_player_event == MR_EV_NONE || ev == MR_EV_QUIT))
+        deferred_player_event = ev;
+    return deferred_player_event == MR_EV_QUIT;
 }
 
 /* Minimal service hook for the fetch worker during the very first HLS
@@ -1755,11 +1932,17 @@ static int player_event(amiga_display *disp)
  * fullscreen/pause/volume handling, no trace dereference. opaque is unused
  * (always NULL here) - the signature matches hls_fetch_service_fn only so
  * it can be installed the same way. */
+static int early_quit;
+
 static int service_early_quit_check(void *opaque)
 {
     (void)opaque;
-    return (SetSignal(0, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F) &
-            (SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F)) != 0;
+    /* Remembered: the emotes are many fetches, and the one the signal ends is
+     * not the one that asks next. */
+    if (SetSignal(0, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F) &
+        (SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F))
+        early_quit = 1;
+    return early_quit;
 }
 
 /* While a stream opens, show the controller what the network code is doing
@@ -1777,6 +1960,9 @@ static void publish_open_progress(void)
     unsigned long seq;
     clock_t now;
     if (FindTask(NULL) != g_main_task) return;
+    /* Stopping the fetch worker runs this hook once more. A leftover progress
+     * line must not replace the reason the player is exiting. */
+    if (final_status_published) return;
     seq = mr_http_progress_read(text, sizeof text);
     if (!seq || seq == g_open_progress_seq || !text[0]) return;
     now = clock();
@@ -1796,6 +1982,76 @@ static int service_early_open(void *opaque)
     if (FindTask(NULL) != g_main_task) return 0;
     publish_open_progress();
     return service_early_quit_check(opaque);
+}
+
+/* The emotes for the chat are fetched before playback, once for each channel
+ * (core/mr_emotes.h). Playback waits this long for them at most; what is
+ * missing then comes the next time. */
+#define EMOTE_DIR       "PROGDIR:Emotes"
+#define EMOTE_SECONDS   60
+#define EMOTE_REPLY_MAX (256UL * 1024)
+
+typedef struct {
+    const mr_http_options *options;
+    struct DateStamp start;
+} emote_fetch;
+
+static unsigned char *emote_get(void *opaque, const char *url,
+                                const char *json, size_t *len)
+{
+    emote_fetch *f = (emote_fetch *)opaque;
+    unsigned char *out = NULL;
+    int ok = json ? mr_twitch_query(json, f->options, (char **)&out, len,
+                                    EMOTE_REPLY_MAX)
+                  : mr_http_fetch_buffer(url, f->options, &out, len,
+                                         EMOTE_REPLY_MAX);
+    return ok ? out : NULL;
+}
+
+static int emote_keep_going(void *opaque, int done, int total)
+{
+    emote_fetch *f = (emote_fetch *)opaque;
+    struct DateStamp now;
+    char text[MR_PLAYER_STATUS_TEXT_MAX];
+    long seconds;
+    if (service_early_quit_check(NULL)) return 0;
+    DateStamp(&now);
+    seconds = (now.ds_Days - f->start.ds_Days) * 86400L +
+              (now.ds_Minute - f->start.ds_Minute) * 60L +
+              (now.ds_Tick - f->start.ds_Tick) / 50L;
+    if (seconds < 0 || seconds >= EMOTE_SECONDS) return 0;
+    if (total)
+        snprintf(text, sizeof text, "Getting emotes: %d of %d...", done + 1,
+                 total);
+    else
+        snprintf(text, sizeof text, "Getting emotes...");
+    player_status(MR_PLAYER_STATE_OPENING, "", text);
+    return 1;
+}
+
+static void prepare_chat_emotes(const char *channel,
+                                const mr_http_options *options)
+{
+    emote_fetch fetch;
+    mr_emotes_source source;
+    struct Process *me = (struct Process *)FindTask(NULL);
+    APTR old_window = me->pr_WindowPtr;
+    BPTR dir;
+    fetch.options = options;
+    DateStamp(&fetch.start);
+    source.opaque = &fetch;
+    source.get = emote_get;
+    source.keep_going = emote_keep_going;
+    source.today = (unsigned long)fetch.start.ds_Days + 1;  /* 0: unfinished */
+    me->pr_WindowPtr = (APTR)-1;     /* a full or protected disk: no emotes */
+    dir = Lock((CONST_STRPTR)EMOTE_DIR, ACCESS_READ);
+    if (!dir) dir = CreateDir((CONST_STRPTR)EMOTE_DIR);
+    if (dir) UnLock(dir);
+    /* Our own count of the pictures instead of the name of their server. */
+    mr_http_progress_enable(0);
+    mr_emotes_prepare(&chat_emote_set, channel, EMOTE_DIR "/", &source);
+    mr_http_progress_enable(1);
+    me->pr_WindowPtr = old_window;
 }
 
 /* HTTP's synchronous reader runs on the player task.  Pump fresh Intuition
@@ -1820,21 +2076,19 @@ static int service_player_during_io(void *opaque)
 {
     scheduler_trace *trace = (scheduler_trace *)opaque;
     amiga_display *disp;
-    int ev = MR_EV_NONE;
+    int previous_event;
     if (FindTask(NULL) != g_main_task) return 0;
+    previous_event = deferred_player_event;
     disp = trace && trace->presenter ? trace->presenter->disp : NULL;
-    if (disp && (!trace->presenter || !trace->presenter->presenting)) {
-        ev = control_signal_event(disp);
-        if (ev == MR_EV_NONE) ev = display_poll_event(disp);
-        if (ev != MR_EV_NONE &&
-            (deferred_player_event == MR_EV_NONE || ev == MR_EV_QUIT))
-            deferred_player_event = ev;
-    }
+    if (disp && (!trace->presenter || !trace->presenter->presenting))
+        player_defer_event(disp);
+    if (previous_event != MR_EV_QUIT && deferred_player_event == MR_EV_QUIT)
+        live_diag_report(trace, "stop: control received");
     if (trace) {
         if (trace->audio) service_audio_for_display(trace);
         else if (trace->presenter) present_service_frame(trace->presenter);
     }
-    return ev == MR_EV_QUIT || deferred_player_event == MR_EV_QUIT;
+    return deferred_player_event == MR_EV_QUIT;
 }
 
 /* TS scanning and codec sub-calls accept a void service hook, unlike HTTP's
@@ -1887,7 +2141,7 @@ static int hls_wait_service(void *opaque, unsigned wait_ms)
     uint64_t begin = monotonic_us();
     uint64_t target = (uint64_t)wait_ms * 1000ULL;
     for (;;) {
-        if (disp && player_event(disp) == MR_EV_QUIT) return 1;
+        if (disp && player_defer_event(disp)) return 1;
         if (trace->audio) service_audio_for_display(trace);
         else if (trace->presenter) present_service_frame(trace->presenter);
         if (monotonic_us() - begin >= target) return 0;
@@ -2192,6 +2446,40 @@ static mr_audio *open_audio_output(const mr_audio_info *ai,
     return audio;
 }
 
+/* Audio packets read before playback starts. If Adaptive finds the CPU too
+ * slow, the sound is reopened in mono at the low rate and these are decoded
+ * again, so nothing is lost and it stays in step with the picture. */
+#define EARLY_AUDIO_BYTES 65536u
+#define EARLY_AUDIO_PACKETS 256u
+static struct {
+    uint8_t *data;
+    uint32_t used, count;
+    uint32_t length[EARLY_AUDIO_PACKETS];
+    int      closed;            /* full, released or already used            */
+} early_audio;
+
+static void early_audio_release(void)
+{
+    free(early_audio.data);
+    early_audio.data = NULL;
+    early_audio.closed = 1;
+}
+
+static void early_audio_keep(const uint8_t *data, uint32_t len)
+{
+    if (early_audio.closed) return;
+    if (!early_audio.data)
+        early_audio.data = (uint8_t *)malloc(EARLY_AUDIO_BYTES);
+    if (!early_audio.data || early_audio.count == EARLY_AUDIO_PACKETS ||
+        len > EARLY_AUDIO_BYTES - early_audio.used) {
+        early_audio_release();
+        return;
+    }
+    memcpy(early_audio.data + early_audio.used, data, len);
+    early_audio.used += len;
+    early_audio.length[early_audio.count++] = len;
+}
+
 static int play_audio_only(mr_demux *dx, const mr_audio_info *ai,
                            const char *audio_description, int audio_low_rate,
                            int audio_mono, mr_audio_output audio_out,
@@ -2323,6 +2611,7 @@ static int play_audio_only(mr_demux *dx, const mr_audio_info *ai,
             if (deferred_player_event == MR_EV_QUIT) { quit = 1; break; }
             if (st != MR_OK) {
                 eof = 1;
+                audio_set_input_finished(audio, 1);
                 if (ui.diagnostic) {
                     audio_only_report(&ui, "demux-stop");
                     ui.demux_stopped = 1;
@@ -2372,6 +2661,7 @@ static int play_audio_only(mr_demux *dx, const mr_audio_info *ai,
             if (eof && audio_starved(audio)) {
                 if (!loop) break;
                 audio_set_running(audio, 0);
+                audio_set_input_finished(audio, 0);
                 mr_demux_rewind(dx);
                 mr_audio_decoder_reset(adec);
                 running = eof = 0;
@@ -2431,6 +2721,7 @@ int main(int argc, char **argv)
     int hls_low = 0;
     unsigned hls_max_width = 0, hls_max_height = 0, hls_max_fps = 0;
     int net_queue = 0;  /* 0 = built-in default (network depth 1)             */
+    int net_preload = 0;
     int live_resync = 0;  /* --live-resync: catch up after a big stall, and
                            * reconnect a live stream that drops out            */
     /* --live-diag: cheap, always-informative state prints (segment requested/
@@ -2440,7 +2731,7 @@ int main(int argc, char **argv)
      * --time's own per-frame monotonic_us()/clock() overhead. See
      * live_diag_report() and its call sites below, and the g_verbose wiring
      * into core/mr_hls.c's own segment-open prints just below. */
-    int live_diag = 0, audio_diag = 0;
+    int live_diag = 0, audio_diag = 0, h264_trace = 0;
     /* HTTPS version cap: the saved menu preference (amiga/mr_tls_pref.h,
      * TLS 1.2 unless the user picked 1.3), overridable with --tls=. */
     int tls_max = MR_TLS_PREF_HTTP_MAX();
@@ -2476,6 +2767,11 @@ int main(int argc, char **argv)
     int audio_low_rate = 0; /* --audio-rate=low: halve the output rate again */
     int no_audio = 0;       /* --no-audio: skip the decoder/Paula entirely   */
     int no_video = 0;       /* --no-video: audio only, no decoder/display    */
+    int info_only = 0;
+    const char *subtitle_path = NULL;
+    unsigned selected_audio = 0, start_chapter = 0;
+    int resume_requested = 0, resume_ready = 0;
+    mr_resume resume;
     int decoder_opened;     /* a decoder for the stream's fourcc took it     */
     int audio_mono = 0;     /* --audio-mono: decode one channel, not two     */
     mr_audio_output audio_out = MR_AUDIO_OUT_PAULA; /* --audio-out=, --ahi-unit= */
@@ -2493,6 +2789,9 @@ int main(int argc, char **argv)
     /* What logs show for the media: a Twitch playlist URL is signed with
      * a token that carries the viewer's IP, so the channel URL instead. */
     const char *shown_path = NULL;
+    int want_chat = 0;                /* --twitch-chat, Twitch channels only */
+    int want_emotes = 0;              /* --twitch-emotes, with --twitch-chat */
+    char chat_channel[MR_CHAT_NAME_MAX] = "";
     char video_description[96], audio_description[96];
     char playing_detail[MR_PLAYER_STATUS_TEXT_MAX];
     mr_youtube_media_kind youtube_kind = MR_YOUTUBE_MEDIA_NONE;
@@ -2524,6 +2823,8 @@ int main(int argc, char **argv)
      * mirrors micro_rescue.active with a one-call lag, since the escalate/
      * de-escalate call below only fires on the edge, not every packet. */
     int h264_dynamic_skip_active = 0;
+    unsigned long adaptive_skipped = 0;
+    int opening_picture_shown = 0;
     unsigned rescue_cooldown = 0;
     unsigned rescue_episode_packets = 0, rescue_episode_audio = 0;
     unsigned rescue_episode_video = 0, rescue_episode_queued = 0;
@@ -2575,8 +2876,7 @@ int main(int argc, char **argv)
      * later step hangs or crashes (libnix stdout can otherwise block-buffer). */
     setvbuf(stdout, NULL, _IONBF, 0);
     control_port_open();
-    DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_FILE);
-    DeleteFile((CONST_STRPTR)MR_PLAYER_STATUS_TMP);
+    player_status_file_setup();
     player_status(MR_PLAYER_STATE_STARTING, "", "Starting player...");
     if (!playback_timer_open())
         printf("warning: timer.device unavailable; pacing timer is coarse\n");
@@ -2590,15 +2890,18 @@ int main(int argc, char **argv)
                "[--loop] "
                "[--wpa|--c2p|--riva-c2p|--kalms-c2p|--direct-c2p] "
                "[--cd32] [--fullscreen] [--hls-low] [--net-queue=N] [--live-resync] "
-               "[--fast-buffer=auto|off|4|8|16|32|64] "
-               "[--h264-speed=auto|quality|balanced|fast|turbo|turbo+|smoosh] "
+               "[--fast-buffer=auto|off|4|8|16|32|64] [--net-preload] "
+               "[--h264-speed=auto|adaptive|quality|balanced|fast|turbo|turbo+|smoosh] "
                "[--skip-trigger=200..2000] [--rtg-half] "
                "[--dv-speed=quality|fast] "
                "[--mpeg2-speed=quality|fast|auto] "
                "[--audio-rate=normal|low] [--no-audio] [--no-video] [--audio-mono] "
                "[--no-videocore] "
+               "[--srt=FILE] "
+               "[--audio-track=N] [--chapter=N] [--resume] "
                "[--audio-out=paula|ahi] [--ahi-unit=0..3] "
-               "[--time|--benchmark] [--live-diag] [--audio-diag] [--throughput|--no-throughput] "
+               "[--info|--time|--benchmark] [--live-diag] [--audio-diag] "
+               "[--h264-trace] [--throughput|--no-throughput] "
                "[--tls=1.2|1.3]\n");
         return mrplay_exit(5);
     }
@@ -2671,7 +2974,10 @@ int main(int argc, char **argv)
             else if (!strncmp(argv[i], "--net-queue=", 12))
                 net_queue = (int)strtoul(argv[i] + 12, NULL, 10);
             else if (!strcmp(argv[i], "--live-resync")) live_resync = 1;
+            else if (!strcmp(argv[i], "--twitch-chat")) want_chat = 1;
+            else if (!strcmp(argv[i], "--twitch-emotes")) want_emotes = 1;
             else if (!strcmp(argv[i], "--live-diag")) live_diag = 1;
+            else if (!strcmp(argv[i], "--h264-trace")) h264_trace = 1;
             else if (!strcmp(argv[i], "--audio-diag")) audio_diag = 1;
             else if (!strncmp(argv[i], "--tls=", 6)) {
                 const char *ver = argv[i] + 6;
@@ -2700,6 +3006,7 @@ int main(int argc, char **argv)
             else if (!strncmp(argv[i], "--h264-speed=", 13)) {
                 const char *mode = argv[i] + 13;
                 if (!strcmp(mode, "auto")) h264_speed = -1;
+                else if (!strcmp(mode, "adaptive")) h264_speed = H264_ADAPTIVE;
                 else if (!strcmp(mode, "quality")) h264_speed = MR_H264_SPEED_QUALITY;
                 else if (!strcmp(mode, "balanced")) h264_speed = MR_H264_SPEED_BALANCED;
                 else if (!strcmp(mode, "fast")) h264_speed = MR_H264_SPEED_FAST;
@@ -2755,9 +3062,24 @@ int main(int argc, char **argv)
             }
             else if (!strcmp(argv[i], "--no-audio")) no_audio = 1;
             else if (!strcmp(argv[i], "--no-video")) no_video = 1;
+            else if (!strcmp(argv[i], "--info")) info_only = 1;
+            else if (!strncmp(argv[i], "--srt=", 6)) subtitle_path = argv[i] + 6;
+            else if (!strcmp(argv[i], "--resume")) resume_requested = 1;
+            else if (!strncmp(argv[i], "--audio-track=", 14)) {
+                if (!parse_media_index(argv[i] + 14, &selected_audio)) {
+                    printf("invalid audio track number\n");
+                    return mrplay_exit(5);
+                }
+            } else if (!strncmp(argv[i], "--chapter=", 10)) {
+                if (!parse_media_index(argv[i] + 10, &start_chapter)) {
+                    printf("invalid chapter number\n");
+                    return mrplay_exit(5);
+                }
+            }
             /* Software decoding only: hide the hardware decoders. */
             else if (!strcmp(argv[i], "--no-videocore"))
                 mr_codec_set_hw_enabled(0);
+            else if (!strcmp(argv[i], "--net-preload")) net_preload = 1;
             else if (!strcmp(argv[i], "--audio-mono")) audio_mono = 1;
             else if (!strcmp(argv[i], "--audio-stereo")) audio_mono = 0;
             else if (!strncmp(argv[i], "--fast-buffer=", 14)) {
@@ -2787,9 +3109,20 @@ int main(int argc, char **argv)
         return mrplay_exit(10);
     }
     if (benchmark) auto_close_eof = 1;
-    if (benchmark && no_video) {
-        printf("--benchmark requires video output (omit --no-video)\n");
+    if (benchmark && (no_video || info_only)) {
+        printf("--benchmark requires video output (omit --info and --no-video)\n");
         return mrplay_exit(5);
+    }
+    if (benchmark) benchmark_first_picture_begin_us = monotonic_us();
+    benchmark_video = benchmark;
+    if (subtitle_path && !info_only && !no_video) {
+        subtitles = mr_srt_open(subtitle_path);
+        if (!subtitles) {
+            printf("cannot read SRT subtitles: %s\n", subtitle_path);
+            return mrplay_exit(10);
+        }
+        atexit(close_subtitles);
+        display_set_subtitles(1);
     }
     display_set_fullscreen(fullscreen);
     if (!mr_http_options_init(&http_options, user_agent, referer)) {
@@ -2802,8 +3135,10 @@ int main(int argc, char **argv)
     http_options.hls_max_fps = hls_max_fps;
     fast_buffer_bytes = requested_fast_buffer(fast_buffer, &free_fast_before);
     http_options.source_buffer_bytes = fast_buffer_bytes;
+    http_options.preload_small = net_preload && !mr_source_is_hls(media_path);
     have_http_options = user_agent || referer || hls_low || hls_max_width ||
-                        hls_max_height || hls_max_fps || fast_buffer_bytes;
+                        hls_max_height || hls_max_fps || fast_buffer_bytes ||
+                        http_options.preload_small;
     /* Start the background fetch worker before any network call this session
      * might make (including YouTube URL resolution just below) so it is
      * always the first task to open bsdsocket/AmiSSL state, never a second
@@ -2913,6 +3248,16 @@ int main(int argc, char **argv)
         shown_path = media_path;
         media_path = twitch_media;
         printf("Twitch: live HLS playlist found (experimental)\n");
+        if (want_chat && !no_video && shown_path)
+            mr_twitch_extract_channel(shown_path, chat_channel,
+                                      sizeof chat_channel);
+        if (want_emotes && chat_channel[0])
+            prepare_chat_emotes(chat_channel, &twitch_options);
+        if (early_quit) {
+            printf("stopped\n");
+            player_status(MR_PLAYER_STATE_ENDED, "", "Stopped");
+            return mrplay_exit(0);
+        }
     }
     /* Resolution (if any) is done, so we now know definitively whether this
      * session is HLS. If it is not, the worker started above (for "any
@@ -2987,6 +3332,10 @@ int main(int argc, char **argv)
         printf("streaming %s from %s\n", mr_demux_container_name(dx),
                !strncmp(media_path, "http://", 7) ||
                !strncmp(media_path, "https://", 8) ? "network" : "disk");
+        if (http_options.preload_small &&
+            (!strncmp(media_path, "http://", 7) || !strncmp(media_path, "https://", 8)))
+            printf("HTTP preload: %s\n",
+                   mr_demux_source_is_cached(dx) ? "complete" : "streaming");
         if (http_options.source_buffer_bytes && !mr_source_is_hls(media_path)) {
             if (mr_demux_source_is_cached(dx))
                 printf("Fast buffer: whole file cached in Fast RAM (%lu KB)\n",
@@ -3053,6 +3402,13 @@ int main(int argc, char **argv)
         }
     }
 
+    if (selected_audio && !mr_demux_select_audio_track(dx, selected_audio - 1)) {
+        printf("audio track %u unavailable (%u supported tracks)\n",
+               selected_audio, mr_demux_audio_track_count(dx));
+        mr_demux_close(dx);
+        free(buf);
+        return mrplay_exit(10);
+    }
     vi = mr_demux_video(dx);
     ai = mr_demux_audio(dx);
     mr_demux_describe_video_codec(dx, video_description,
@@ -3062,6 +3418,61 @@ int main(int argc, char **argv)
     printf("codec probe: container=%s, video=%s, audio=%s\n",
            mr_demux_container_name(dx), video_description, audio_description);
     Flush(Output());
+    if (info_only) {
+        if (vi->valid) {
+            printf("video: %dx%d, frame rate %lu/%lu, registered decoder: %s\n",
+                   vi->width, vi->height, (unsigned long)vi->rate,
+                   (unsigned long)vi->scale,
+                   mr_codec_find(vi->fourcc) ? "yes" : "no");
+        }
+        if (ai->valid)
+            printf("audio: %lu Hz, %u channel(s)\n",
+                   (unsigned long)ai->sample_rate, (unsigned)ai->channels);
+        printf("audio tracks: %u\n", mr_demux_audio_track_count(dx));
+        printf("chapters: %u\n", mr_demux_chapter_count(dx));
+        {
+            unsigned i;
+            uint64_t time_us;
+            for (i = 0; mr_demux_chapter_time(dx, i, &time_us); ++i)
+                printf("chapter %u: %lu ms\n", i + 1,
+                       (unsigned long)(time_us / 1000));
+        }
+        printf("seekable: %s\n", mr_demux_can_seek(dx) ? "yes" : "no");
+        player_status(MR_PLAYER_STATE_ENDED, "", "Media inspection complete");
+        mr_demux_close(dx);
+        free(buf);
+        return mrplay_exit(0);
+    }
+    if (resume_requested && control_block && !no_video &&
+        !mr_source_is_url(media_path) && mr_demux_can_seek(dx))
+        resume_ready = mr_resume_open(&resume, media_path);
+    {
+        uint64_t requested = 0, actual;
+        uint64_t period_us = video_frame_period_us(vi->rate, vi->scale);
+        int have_target = 0;
+        if (start_chapter)
+            have_target = mr_demux_chapter_time(dx, start_chapter - 1, &requested);
+        else if (resume_ready) {
+            requested = mr_resume_load(&resume);
+            have_target = requested != 0;
+        }
+        if (have_target && mr_demux_seek(dx, requested, &actual) == MR_OK) {
+            last_seek_pts_us = (int64_t)actual;
+            have_container_pts = 1;
+            last_container_pts_us = actual;
+            decoded_index = period_us ? actual / period_us : 0;
+            if (start_chapter)
+                printf("chapter %u: landed at %lu ms\n", start_chapter,
+                       (unsigned long)(actual / 1000));
+            else
+                printf("resume: landed at %lu ms\n", (unsigned long)(actual / 1000));
+        } else if (start_chapter) {
+            printf("chapter %u unavailable or input is not seekable\n", start_chapter);
+            mr_demux_close(dx);
+            free(buf);
+            return mrplay_exit(10);
+        }
+    }
     /* Audio only: before any video codec lookup, so a clip whose video this
      * build cannot decode still plays its soundtrack. */
     if (no_video) {
@@ -3126,6 +3537,7 @@ int main(int argc, char **argv)
     }
     printf("decoder open: %s\n", codec->name);
     Flush(Output());
+    mr_adaptive_init(&g_adaptive, monotonic_us());
     if (!apply_h264_speed(&dec, h264_speed, want_time)) {
         player_status(MR_PLAYER_STATE_ERROR, codec->name,
                       "H.264 performance mode was rejected by decoder");
@@ -3145,7 +3557,7 @@ int main(int argc, char **argv)
     unsigned long smoosh_dropped = 0, smoosh_audio_dropped = 0;
     int smoosh_drop_req = 0, smoosh_audio_drop = 0;
     /* When Smoosh last let a video packet through to libavc; see
-     * SMOOSH_MAX_DROP_RUN_US. */
+     * core/mr_video_budget.h. */
     uint64_t smoosh_last_decode_us = 0;
     uint64_t last_idle_poll_us = 0;
     uint64_t last_output_check_us = 0;
@@ -3208,6 +3620,7 @@ int main(int argc, char **argv)
     /* A hardware decoder writes the screen's rows itself, so the 68k pays
      * nothing for a deeper screen but a longer row copy: take the colours. */
     display_set_truecolour(mr_codec_is_hw(codec));
+    display_set_chat(chat_channel[0] != 0);
     disp = display_open(rtg_half_active ? vi->width / 2 : vi->width,
                         rtg_half_active ? vi->height / 2 : vi->height,
                         "MintVID");
@@ -3230,6 +3643,23 @@ int main(int argc, char **argv)
                  mr_decoder_close(&dec); mr_demux_close(dx);
                  free(buf); return mrplay_exit(10); }
     printf("display backend: %s\n", display_backend_name(disp));
+    if (chat_channel[0]) {
+        if (!display_chat_size(disp, &chat_cols, &chat_rows))
+            printf("chat: no room beside this picture\n");
+        else if (!chat_start(chat_channel)) {
+            chat_rows = 0;
+            printf("chat: could not start\n");
+        } else
+            printf("chat: #%s, %d rows of %d, %d emotes\n", chat_channel,
+                   chat_rows, chat_cols, chat_emote_set.count);
+        /* Without a way to draw them (an 8-bit Workbench under the chat
+         * window), emote words stay as text. */
+        if (chat_rows && chat_emote_set.count &&
+            (chat_emote_use.cols = display_chat_emote_cols(disp)) > 0) {
+            chat_emote_use.find = find_chat_emote;
+            chat_emote_use.set = &chat_emote_set;
+        }
+    }
     /* Everything printed so far (codec probe, media info, display backend)
      * is the last known-good state if what follows hangs before the first
      * frame decodes - a real, observed failure mode on some IPTV streams.
@@ -3337,7 +3767,10 @@ int main(int argc, char **argv)
                    mr_decoder_set_output(&dec, MR_PIX_BGR24, present_w,
                                          present_h) == MR_OK) {
             codec_screen_fmt = MR_PIX_BGR24;
-        } else if (mr_decoder_set_output(&dec, MR_PIX_RGB24, 0, 0) != MR_OK) {
+        } else if (codec == &mr_codec_mjpeg ||
+                   mr_decoder_set_output(&dec, MR_PIX_RGB24, 0, 0) != MR_OK) {
+            /* Motion JPEG decodes on the 68k: its planes and the assembly
+             * converter are quicker than its own RGB24. */
             use_yuv_rgb_queue = 1;
         }
         if (codec_screen_fmt >= 0) {
@@ -3534,6 +3967,8 @@ int main(int argc, char **argv)
     mr_demux_set_service(dx, service_player_during_io, &trace);
     mr_h264_set_service(&dec, service_player_during_packet, &trace);
     mr_h264_set_quit(&dec, player_h264_quit, NULL);
+    if (h264_trace)
+        mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
     mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
     /* Off by default: mr_ts_next_packet() (several clock() reads per
      * 188/192-byte TS packet) and mr_source_read_at()/the HLS playlist and
@@ -3800,31 +4235,10 @@ int main(int argc, char **argv)
         uint64_t audio_media_clock_us = 0;
         uint64_t mono_media_clock_us = now - mono_base_us;
 
-        /* Input must stay live even when no frame is waiting to be shown.
-         * The presentation block below is the scheduler's normal event
-         * point, but it only runs with a queued, due frame - and Smoosh
-         * can legitimately keep the queue empty for a long stretch (every
-         * P picture dropped to protect audio on a long-GOP stream). A real
-         * A1200 YouTube session ended up exactly there: playback stalled
-         * and ESC was never read, although the mouse still moved. Read
-         * fresh input here with the same defer-and-let-the-scheduler-act
-         * rule service_player_during_io() uses, acting on quit at once.
-         * Not only when the queue is empty: a second retest still lost
-         * ESC, most likely with a frame queued whose deadline never
-         * arrives because the audio clock had stalled - the presentation
-         * block never runs then either. A queued event is handed to the
-         * presentation block first (player_event() drains
-         * deferred_player_event), so polling here too never loses one. */
+        /* Poll even with an empty queue or a stalled audio clock. */
         if (disp && now - last_idle_poll_us >= IDLE_EVENT_POLL_US) {
-            int ev = control_signal_event(disp);
             last_idle_poll_us = now;
-            if (ev == MR_EV_NONE) ev = display_poll_event(disp);
-            if (ev == MR_EV_VOLUME_UP) { apply_volume_step(8); ev = MR_EV_NONE; }
-            else if (ev == MR_EV_VOLUME_DOWN) { apply_volume_step(-8); ev = MR_EV_NONE; }
-            if (ev != MR_EV_NONE &&
-                (deferred_player_event == MR_EV_NONE || ev == MR_EV_QUIT))
-                deferred_player_event = ev;
-            if (deferred_player_event == MR_EV_QUIT) { quit = 1; break; }
+            if (player_defer_event(disp)) { quit = 1; break; }
         }
         /* A converting decoder writes what the display shows. After a
          * window resize or a fullscreen toggle it is asked again: for the
@@ -3955,19 +4369,19 @@ int main(int argc, char **argv)
             const char *reason = NULL;
             uint64_t rescue_elapsed = now - rescue_started_us;
             mr_audio_diagnostics current_audio;
-            int ev = player_event(disp);
+            int quit_requested = player_defer_event(disp);
             memset(&current_audio, 0, sizeof current_audio);
             audio_diagnostics(audio, &current_audio);
             if (audio_ms < rescue_min_buffer) rescue_min_buffer = audio_ms;
-            if (ev == MR_EV_QUIT) { quit = 1; break; }
-            if (ev == MR_EV_PAUSE) { paused = 1; reason = "limit"; }
+            if (quit_requested) { quit = 1; break; }
             if (rescue_episode_audio && current_audio.active_requests == 2 &&
                 audio_ms >= AUDIO_RESCUE_ENTRY_MS) {
                 reason = "audio"; stats.rescue_exit_target++;
             } else if (audio_ms >= AUDIO_RESCUE_TARGET_MS) {
                 reason = "target"; stats.rescue_exit_target++;
             } else if (rescue_episode_packets >= AUDIO_RESCUE_MAX_PACKETS ||
-                       rescue_elapsed >= AUDIO_RESCUE_MAX_US || paused) {
+                       rescue_elapsed >= AUDIO_RESCUE_MAX_US ||
+                       deferred_player_event == MR_EV_PAUSE) {
                 reason = "limit"; stats.rescue_exit_limit++;
             } else if (input_eof) {
                 reason = "eof"; stats.rescue_exit_eof++;
@@ -4045,7 +4459,12 @@ int main(int argc, char **argv)
             starved = audio ? audio_starved(audio) : 1;
             audio_elapsed_raw_us = audio ? audio_elapsed_us(audio) : 0;
             mono_media_clock_us = now - mono_base_us;
-            if (audio) {
+            if (audio && input_eof && starved) {
+                master_clock_us = media_clock_tail_us(&mc, audio_elapsed_raw_us,
+                                                      now, &mono_base_us);
+                mono_media_clock_us = master_clock_us;
+                audio_media_clock_us = master_clock_us;
+            } else if (audio) {
                 audio_media_clock_us = current_media_clock_us(
                     &mc, 1, starved, audio_elapsed_raw_us, want_time && !benchmark);
                 master_clock_us = audio_media_clock_us;
@@ -4066,7 +4485,8 @@ int main(int argc, char **argv)
          * live edge. Opt-in, network-only; the trigger sits far above the ~1 s
          * lag ordinary boundary stalls produce, so it never fires in normal
          * playback. have_deadline guarantees both clocks are valid here. */
-        if (live_resync && network_source && audio && have_deadline &&
+        if (deferred_player_event == MR_EV_NONE &&
+            live_resync && network_source && audio && have_deadline &&
             mono_media_clock_us >
                 audio_media_clock_us + (uint64_t)LIVE_RESYNC_BEHIND_US) {
             uint64_t behind = mono_media_clock_us - audio_media_clock_us;
@@ -4087,15 +4507,19 @@ int main(int argc, char **argv)
              * but keyframes here too: the fast-forward then costs almost no
              * decode time and the "Buffering..." gap shrinks accordingly. */
             mr_h264_set_drop_nonsync(&dec, smoosh_mode);
+            mr_h264_set_drop_disposable(&dec, 0);
             for (;;) {
                 uint64_t r0, rdt;
                 mr_status ns;
-                if (player_event(disp) == MR_EV_QUIT) { quit = 1; break; }
+                if (player_defer_event(disp)) { quit = 1; break; }
                 r0 = monotonic_us();
                 ns = mr_demux_next_packet(dx, &pkt);
                 rdt = monotonic_us() - r0;
-                if (ns != MR_OK) { input_eof = 1; break; }
-                if (rdt > LIVE_RESYNC_EDGE_US) break;   /* reached the frontier */
+                if (ns != MR_OK) {
+                    input_eof = 1;
+                    audio_set_input_finished(audio, 1);
+                    break;
+                }
                 if (pkt.is_video && pkt.len) {
                     mr_h264_set_input_pts(&dec, pkt.has_pts, pkt.pts_us);
                     mr_mpeg2_set_input_pts(&dec, pkt.has_pts, pkt.pts_us);
@@ -4104,6 +4528,9 @@ int main(int argc, char **argv)
                                          pkt.is_annexb);
                     mr_decoder_decode(&dec, pkt.data, pkt.len);
                 }
+                /* A slow read marks the frontier, but already consumed its
+                 * packet. Feed it before leaving so a reference is kept. */
+                if (rdt > LIVE_RESYNC_EDGE_US) break;
                 /* audio packets are discarded: the FIFO is flushed below */
                 if (pkt.has_pts) {
                     if (!have_base) { base_pts = pkt.pts_us; have_base = 1; }
@@ -4146,8 +4573,8 @@ int main(int argc, char **argv)
          * of whether a rescue is concurrently in flight, and RTG/CGX blits
          * do not contend with Paula's audio DMA the way a custom-chip
          * blitter would, so there is no hardware reason to hold it back. */
-        if (have_deadline &&
-            late_us >= -(int64_t)PRESENTATION_GUARD_US) {
+        if (deferred_player_event != MR_EV_NONE ||
+            (have_deadline && late_us >= -(int64_t)PRESENTATION_GUARD_US)) {
             int ev;
             trace_phase(&trace, "event-processing");
             ev = player_event(disp);
@@ -4160,7 +4587,8 @@ int main(int argc, char **argv)
                 printf("seek: received %s, can_seek=%d\n",
                        ev == MR_EV_SEEK_FWD ? "FWD" : "BACK",
                        mr_demux_can_seek(dx));
-            if ((ev == MR_EV_SEEK_FWD || ev == MR_EV_SEEK_BACK) &&
+            if ((ev == MR_EV_SEEK_FWD || ev == MR_EV_SEEK_BACK ||
+                 ev == MR_EV_CHAPTER_FWD || ev == MR_EV_CHAPTER_BACK) &&
                 mr_demux_can_seek(dx)) {
                 /* Real offline-file seek: jump the demux index straight to
                  * the nearest keyframe, then re-prime exactly like the
@@ -4170,12 +4598,26 @@ int main(int argc, char **argv)
                  * of at 0. Network sources fall through to the old
                  * fast-forward toggle below; they have no keyframe index. */
                 uint64_t out_us;
-                int64_t cur_pts_us = front ? (int64_t)front->pts_us
-                                    : last_seek_pts_us >= 0 ? last_seek_pts_us
-                                    : (have_deadline ? (int64_t)master_clock_us : 0);
+                int64_t cur_pts_us = last_seek_pts_us >= 0 ? last_seek_pts_us : 0;
+                if (front) cur_pts_us = (int64_t)front->pts_us;
+                else if (audio && (playback_started || audio_early))
+                    cur_pts_us = (int64_t)current_media_clock_us(
+                        &mc, 1, audio_starved(audio), audio_elapsed_us(audio), 0);
+                else if (playback_started)
+                    cur_pts_us = (int64_t)mono_media_clock_us;
                 int64_t target_us = cur_pts_us +
                     (ev == MR_EV_SEEK_FWD ? MR_SEEK_STEP_US : -MR_SEEK_STEP_US);
+                if (ev == MR_EV_CHAPTER_FWD || ev == MR_EV_CHAPTER_BACK) {
+                    uint64_t chapter_us;
+                    if (!chapter_target(dx, cur_pts_us > 0 ? (uint64_t)cur_pts_us : 0,
+                                        ev == MR_EV_CHAPTER_FWD, &chapter_us))
+                        continue;
+                    target_us = (int64_t)chapter_us;
+                    if (want_time) printf("chapter: seeking to %lu ms\n",
+                                          (unsigned long)(chapter_us / 1000));
+                }
                 if (target_us < 0) target_us = 0;
+                if (benchmark) benchmark_seek_begin_us = monotonic_us();
                 if (mr_demux_seek(dx, (uint64_t)target_us, &out_us) == MR_OK) {
                     last_seek_pts_us = (int64_t)out_us;
                     if (audio) { audio_set_running(audio, 0); audio_flush(audio); }
@@ -4191,6 +4633,8 @@ int main(int argc, char **argv)
                      * decoder setting reapplied here. */
                     mr_h264_set_service(&dec, service_player_during_packet, &trace);
                     mr_h264_set_quit(&dec, player_h264_quit, NULL);
+                    if (h264_trace)
+                        mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
                     mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
                     if (use_yuv_indexed_queue || use_yuv422_queue ||
                         use_yuv_rgb_queue)
@@ -4246,37 +4690,41 @@ int main(int argc, char **argv)
                     stats.timing_rebases++;
                     continue;
                 }
+                benchmark_seek_begin_us = 0;
                 printf("seek: mr_demux_seek() failed for target %lld us "
                        "(container reports seekable but couldn't reposition)\n",
                        (long long)target_us);
                 display_set_status(disp, "Seek failed");
             } else if (ev == MR_EV_SEEK_FWD) fast_forward = !fast_forward;
-            while (paused && !quit) {
-                ev = player_event(disp);
-                if (ev == MR_EV_QUIT) quit = 1;
-                else if (ev == MR_EV_PAUSE) {
-                    paused = 0; mono_base_us = monotonic_us() - front->pts_us;
-                    if (audio) {
-                        media_clock_rebase(&mc, audio_elapsed_us(audio),
-                                           front->pts_us);
-                        stats.timing_rebases++;
-                        audio_set_running(audio, 1);
-                    }
+            if (paused) {
+                uint64_t paused_at = monotonic_us();
+                if (want_time) printf("playback: paused (queued video=%d)\n", qcount);
+                while (paused && !quit) {
+                    ev = player_event(disp);
+                    if (ev == MR_EV_QUIT) quit = 1;
+                    else if (ev == MR_EV_PAUSE) paused = 0;
+                    else Delay(1);
                 }
-                {
-                    uint64_t delay_begin = monotonic_us();
-                    Delay(1);
-                    trace.delay_ticks = 1;
-                    trace.sleep_actual_us = monotonic_us() - delay_begin;
-                }
+                if (quit) break;
+                /* Keep the existing position. Paula/AHI may finish in-flight
+                 * buffers while paused, so retain their actual audio clock. */
+                if (mono_base_us) mono_base_us += monotonic_us() - paused_at;
+                if (audio && (playback_started || audio_early))
+                    audio_set_running(audio, 1);
+                if (want_time) printf("playback: resumed\n");
             }
-            if (quit) break;
+            if (!have_deadline) continue;
             now = monotonic_us();
             trace_phase(&trace, "deadline-drop");
             starved = audio ? audio_starved(audio) : 1;
             audio_elapsed_raw_us = audio ? audio_elapsed_us(audio) : 0;
             mono_media_clock_us = now - mono_base_us;
-            if (audio) {
+            if (audio && input_eof && starved) {
+                master_clock_us = media_clock_tail_us(&mc, audio_elapsed_raw_us,
+                                                      now, &mono_base_us);
+                mono_media_clock_us = master_clock_us;
+                audio_media_clock_us = master_clock_us;
+            } else if (audio) {
                 audio_media_clock_us = current_media_clock_us(
                     &mc, 1, starved, audio_elapsed_raw_us, want_time && !benchmark);
                 master_clock_us = audio_media_clock_us;
@@ -4286,6 +4734,7 @@ int main(int argc, char **argv)
                 master_clock_us = mono_media_clock_us;
             }
             late_us = (int64_t)master_clock_us - (int64_t)front->pts_us;
+            if (late_us < -(int64_t)PRESENTATION_GUARD_US) continue;
             if (late_us > 0) stats.late++;
             stats.dropped_in_pass = 0;
             /* Select once per scheduler pass. Re-evaluate each newer queued
@@ -4353,7 +4802,7 @@ int main(int argc, char **argv)
             if (late_us < -(int64_t)PRESENTATION_GUARD_US) continue;
             /* now/audio_before here only ever feed the --time show_us/
              * rtg-timing bookkeeping below - skip both otherwise. */
-            if (want_time) now = monotonic_us();
+            now = monotonic_us();
             {
                 unsigned long audio_before =
                     want_time && audio ? audio_buffered_ms(audio) : 0;
@@ -4390,6 +4839,7 @@ int main(int argc, char **argv)
             else
                 display_show_rgb(disp, front->rgb, front->width, front->height,
                                  front->stride, front->dirty_y0, front->dirty_y1);
+            g_show_us = (unsigned long)(monotonic_us() - now);
             player_first_frame_presented(disp, (int64_t)front->pts_us);
             if (h264_pipeline_diag_enabled && h264_pipeline_stage < 5) {
                 h264_pipeline_checkpoint_player("post-display-main",
@@ -4494,6 +4944,7 @@ int main(int argc, char **argv)
 
         if (input_eof && !qcount && loop) {
             if (audio) audio_set_running(audio, 0);
+            audio_set_input_finished(audio, 0);
             mr_demux_rewind(dx);
             if (mr_decoder_reset(&dec) != MR_OK ||
                 !apply_h264_speed(&dec, h264_speed, 0)) break;
@@ -4507,6 +4958,8 @@ int main(int argc, char **argv)
              * every other per-decoder setting reapplied here. */
             mr_h264_set_service(&dec, service_player_during_packet, &trace);
             mr_h264_set_quit(&dec, player_h264_quit, NULL);
+            if (h264_trace)
+                mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
             mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
             if (use_yuv_indexed_queue || use_yuv422_queue ||
                 use_yuv_rgb_queue)
@@ -4574,7 +5027,7 @@ int main(int argc, char **argv)
             dx = NULL;
             for (tries = 0; tries < LIVE_RECONNECT_TRIES && !quit; tries++) {
                 int d;
-                if (player_event(disp) == MR_EV_QUIT) { quit = 1; break; }
+                if (player_defer_event(disp)) { quit = 1; break; }
                 if (want_time && !benchmark)
                     printf("live-reconnect: attempt %d/%d\n",
                            tries + 1, LIVE_RECONNECT_TRIES);
@@ -4584,7 +5037,7 @@ int main(int argc, char **argv)
                 /* Back off between attempts so a sustained outage is not hammered
                  * every half second; stay responsive to ESC throughout. */
                 for (d = 0; d < backoff && !quit; d++) {
-                    if (player_event(disp) == MR_EV_QUIT) { quit = 1; break; }
+                    if (player_defer_event(disp)) { quit = 1; break; }
                     if (audio) audio_service(audio);
                     Delay(2);
                 }
@@ -4623,6 +5076,8 @@ int main(int argc, char **argv)
              * every other per-decoder setting reapplied here. */
             mr_h264_set_service(&dec, service_player_during_packet, &trace);
             mr_h264_set_quit(&dec, player_h264_quit, NULL);
+            if (h264_trace)
+                mr_h264_set_diag(&dec, "RAM:MintVID-H264.last", vi->width, vi->height);
             mr_mpeg2_set_service(&dec, service_player_during_packet, &trace);
             if (use_yuv_indexed_queue || use_yuv422_queue ||
                 use_yuv_rgb_queue)
@@ -4762,6 +5217,7 @@ int main(int argc, char **argv)
                      * that turns out to be a clean end of stream or the
                      * start of a stall/reconnect. */
                     input_eof = 1;
+                    audio_set_input_finished(audio, 1);
                     live_diag_report(&trace, "demux-stopped");
                 }
                 else if (!pkt.is_video) {
@@ -4771,6 +5227,11 @@ int main(int argc, char **argv)
                         have_first_audio_pts = 1;
                     }
                     if (audio && audio_dec) {
+                        if (h264_speed == H264_ADAPTIVE) {
+                            if (playback_started || audio_early)
+                                early_audio_release();
+                            else early_audio_keep(pkt.data, pkt.len);
+                        }
                         trace_phase(&trace, "audio-decode");
                         /* stats.audio_decode_us only ever feeds the --time
                          * report; skip both monotonic_us() calls (each a
@@ -4795,6 +5256,15 @@ int main(int argc, char **argv)
                 } else if (pkt.len) {
                     mr_status decode_status;
                     uint64_t decode_end;
+                    uint64_t display_before_decode;
+                    uint64_t packet_clock_us = mono_media_clock_us;
+                    int mpeg_video = codec == &mr_codec_mpeg2;
+                    int adaptive_h264 = h264_speed == H264_ADAPTIVE &&
+                        codec == &mr_codec_h264;
+                    int drop_disposable = 0;
+                    int h264_video = codec == &mr_codec_h264;
+                    int droppable = 0;
+                    uint64_t cost_from_us = 0;
                     int skip_stale_output;
                     int skip_reason_queue_full = 0, skip_reason_pts_late = 0,
                         skip_reason_micro_rescue = 0;
@@ -4805,6 +5275,12 @@ int main(int argc, char **argv)
                             stats.max_video_run = video_run;
                     }
                     trace_phase(&trace, "h264-decode");
+                    /* A local file can run slower than wall time while
+                     * keeping its picture in sync with actual Paula/AHI
+                     * playback. Live streams also need a low wall-time lag. */
+                    if (playback_started && pkt.has_pts && audio && !network_source)
+                        packet_clock_us = have_deadline ? master_clock_us :
+                            media_clock_rescue_estimate(&mc, audio_elapsed_us(audio));
                     /* A frame decoded into a full queue is dropped (newest-out),
                      * so decode it reference-only: keep the reference chain
                      * intact without spending time producing RGB we discard.
@@ -4821,15 +5297,9 @@ int main(int argc, char **argv)
                      * result). Falling behind wall-clock by more than one
                      * frame period on this packet's own PTS is a second,
                      * independent signal of the same problem that doesn't
-                     * need the queue to be full first. mono_media_clock_us is
-                     * wall-clock elapsed since the mono_base_us anchor
-                     * established when playback_started first went true (see
-                     * below) - cheap, always up to date this iteration, and
-                     * safe to read again here, unlike current_media_clock_us()
-                     * (already called above when have_deadline was set: a
-                     * second call this iteration would spuriously re-enter/
-                     * exit clock-holdover). Gated on playback_started because
-                     * mono_base_us is meaningless before that anchor exists.
+                     * need the queue to be full first. packet_clock_us uses
+                     * played samples for local audio/video and the wall
+                     * anchor for live playback or video without audio.
                      * Must stay exactly the condition the queue-full check
                      * below uses too - skip_output with no matching drop
                      * would let a stale, un-converted RGB buffer (emit_rgb()
@@ -4898,11 +5368,15 @@ int main(int argc, char **argv)
                      * escalation to IVD_SKIP_PB would instead freeze the
                      * picture until the next keyframe - the exact thing
                      * Smoosh exists to avoid. */
-                    if (!throughput_mode && !smoosh_mode &&
-                        playback_started && pkt.has_pts) {
+                    /* A PES timestamp can describe a different picture from
+                     * the one libmpeg2 next returns. Keep MPEG deadline
+                     * dropping in the presentation queue, where both the
+                     * displayed PTS and a newer replacement are known. */
+                    if (!mpeg_video && !throughput_mode && !smoosh_mode &&
+                        !adaptive_h264 && playback_started && pkt.has_pts) {
                         int64_t adjusted_pkt_pts_us =
                             (int64_t)pkt.pts_us + container_pts_adjust_us;
-                        int64_t pkt_late_us = (int64_t)mono_media_clock_us -
+                        int64_t pkt_late_us = (int64_t)packet_clock_us -
                                               adjusted_pkt_pts_us;
                         mr_micro_rescue_result mrr = mr_micro_rescue_on_packet(
                             &micro_rescue, pkt_late_us, monotonic_us(),
@@ -4961,12 +5435,16 @@ int main(int argc, char **argv)
                          * source that decodes faster than it presents still
                          * cannot grow the video queue without bound. */
                         int queue_full = qcount >= video_cap;
-                        int pts_late = !throughput_mode &&
+                        /* A late picture is still the only picture we can
+                         * show when the queue is empty. Dropping it makes
+                         * every later packet late too while audio advances,
+                         * leaving a permanent black/frozen video window. */
+                        int pts_late = qcount > 0 && !mpeg_video && !throughput_mode &&
                             playback_started && pkt.has_pts &&
-                            (int64_t)mono_media_clock_us -
+                            (int64_t)packet_clock_us -
                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                                 (int64_t)period_us;
-                        int mrescue = micro_rescue.active != 0;
+                        int mrescue = qcount > 0 && micro_rescue.active != 0;
                         skip_stale_output = queue_full || pts_late || mrescue;
                         skip_reason_queue_full = queue_full;
                         skip_reason_pts_late = pts_late;
@@ -5019,24 +5497,90 @@ int main(int argc, char **argv)
                      * refilled buffer, the audio clock stalled, and after
                      * 4 s of that live-resync fired - the "disconnect,
                      * Buffering..., reconnect" cycle. */
-                    smoosh_audio_drop = smoosh_mode && playback_started &&
-                        (rescue_active ||
-                         (audio && audio_ms < AUDIO_RESCUE_ENTRY_MS));
+                    mr_h264_set_input_annexb(&dec, pkt.is_annexb);
+                    droppable = h264_video &&
+                        mr_h264_is_droppable(&dec, pkt.data, pkt.len);
+                    /* Wait for a first picture, so a restart below cannot
+                     * leave the screen black until the next keyframe. */
+                    if (adaptive_h264 && (playback_started || qcount)) {
+                        int was_keyframes = g_adaptive.level == MR_ADAPTIVE_KEYFRAMES;
+                        int pressure = playback_started &&
+                            ((audio && audio_ms < AUDIO_RESCUE_ENTRY_MS) ||
+                             (pkt.has_pts && (int64_t)packet_clock_us -
+                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
+                                 500000));
+                        if (mr_adaptive_update(&g_adaptive, &g_video_budget,
+                                               (unsigned long)period_us, pressure,
+                                               monotonic_us())) {
+                            if (!apply_h264_speed(&dec, h264_speed,
+                                                  want_time || live_diag))
+                                break;
+                            if (was_keyframes !=
+                                    (g_adaptive.level == MR_ADAPTIVE_KEYFRAMES) &&
+                                mr_h264_restart(&dec) != MR_OK)
+                                break;
+                            if (g_adaptive.level >= MR_ADAPTIVE_SMOOSH &&
+                                audio && audio_dec && !early_audio.closed &&
+                                !playback_started && !audio_early &&
+                                (!audio_mono || !audio_low_rate)) {
+                                uint32_t k, at = 0;
+                                trace.audio = presenter.audio = control_audio = NULL;
+                                audio_close(audio);
+                                mr_audio_decoder_close(audio_dec);
+                                audio_mono = audio_low_rate = 1;
+                                audio = open_audio_output(ai, audio_out, 1, 1, &audio_dec);
+                                if (!audio || !audio_dec) {
+                                    printf("audio: could not reopen for Adaptive\n");
+                                    break;
+                                }
+                                audio_set_volume(audio, control_volume);
+                                trace.audio = presenter.audio = control_audio = audio;
+                                for (k = 0; k < early_audio.count; k++) {
+                                    mr_audio_decoder_feed(audio_dec, early_audio.data + at,
+                                                          early_audio.length[k],
+                                                          decoded_audio_sink, audio);
+                                    at += early_audio.length[k];
+                                }
+                                early_audio_release();
+                                audio_ms = audio_buffered_ms(audio);
+                                printf("Adaptive: mono, low-rate sound (%u Hz)\n",
+                                       mr_audio_decoder_rate(audio_dec));
+                            }
+                            smoosh_mode = g_adaptive.level == MR_ADAPTIVE_SMOOSH;
+                            if (smoosh_mode) smoosh_last_decode_us = monotonic_us();
+                        }
+                    }
+                    /* Before playback starts there is no lateness, but once
+                     * one picture is ready the rest only delay the sound. */
+                    smoosh_audio_drop = smoosh_mode && audio &&
+                        (playback_started || qcount > 0) &&
+                        mr_video_budget_drop(&g_video_budget, audio_ms,
+                            audio_capacity_ms(audio),
+                            smoosh_last_decode_us
+                                ? monotonic_us() - smoosh_last_decode_us : 0);
                     smoosh_drop_req = smoosh_audio_drop ||
                         (smoosh_mode && playback_started && pkt.has_pts &&
-                         (int64_t)mono_media_clock_us -
+                         (int64_t)packet_clock_us -
                             ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                             (int64_t)period_us);
-                    /* Never drop everything: if nothing has reached the
-                     * decoder for SMOOSH_MAX_DROP_RUN_US, let this packet
-                     * through whatever audio or lateness say, so the
-                     * picture keeps (smeared) moving at >= ~1 fps instead
-                     * of waiting for a keyframe that on YouTube can be
-                     * many seconds away. */
-                    if (smoosh_drop_req && smoosh_last_decode_us &&
-                        now - smoosh_last_decode_us > SMOOSH_MAX_DROP_RUN_US)
-                        smoosh_drop_req = smoosh_audio_drop = 0;
+                    /* Lateness alone must not stop the picture: let one
+                     * through each second if the sound can afford it. The
+                     * budget above insists on one after a longer gap. */
+                    if (smoosh_drop_req && !smoosh_audio_drop &&
+                        smoosh_last_decode_us &&
+                        monotonic_us() - smoosh_last_decode_us > MR_BUDGET_RUN_US)
+                        smoosh_drop_req = 0;
                     mr_h264_set_drop_nonsync(&dec, smoosh_drop_req);
+                    if (adaptive_h264) {
+                        /* Leave reconstruction at Quality. Decoding fewer
+                         * disposable pictures buys time for audio without
+                         * changing the pixels of retained references. */
+                        drop_disposable = !pkt.is_annexb && playback_started &&
+                            (rescue_active || skip_reason_pts_late ||
+                             skip_reason_queue_full ||
+                             (audio && audio_ms < AUDIO_REFILL_WARNING_MS));
+                        mr_h264_set_drop_disposable(&dec, drop_disposable);
+                    }
                     /* MPEG-1/2 Auto: a B picture is never a reference, so
                      * skipping one costs nothing but that frame. Skip them
                      * while behind - the ones decoded late were dropped
@@ -5045,12 +5589,12 @@ int main(int argc, char **argv)
                      * playback keeps up. Fixed Fast mode skipped every B,
                      * which on an IBBP VCD shows a third of the frames even
                      * on a CPU that could manage more. */
-                    if (mpeg2_speed == 2 && codec == &mr_codec_mpeg2) {
+                    if (mpeg2_speed == 2 && mpeg_video) {
                         int skip_b;
                         if (!playback_started)
                             mpeg2_auto_late = 0;
                         else if (pkt.has_pts)
-                            mpeg2_auto_late = (int64_t)mono_media_clock_us -
+                            mpeg2_auto_late = (int64_t)packet_clock_us -
                                 ((int64_t)pkt.pts_us + container_pts_adjust_us) >
                                 (int64_t)period_us;
                         skip_b = mpeg2_auto_late || skip_stale_output ||
@@ -5065,9 +5609,17 @@ int main(int argc, char **argv)
                     mr_h264_set_input_annexb(&dec, pkt.is_annexb);
                     mr_decoder_set_input(&dec, pkt.has_pts, pkt.pts_us,
                                          pkt.is_annexb);
-                    a = monotonic_us();
+                    /* Decoder service hooks can present pictures whose
+                     * pixels already belong to the queue. Keep those
+                     * deadlines while one access unit is being decoded. */
+                    display_before_decode = stats.display_us;
+                    presenter.released = 1;
+                    cost_from_us = a = monotonic_us();
                     decode_status = mr_decoder_decode(&dec, pkt.data, pkt.len);
                     decode_end = monotonic_us();
+                    presenter.released = 0;
+                    if (stats.display_us - display_before_decode <= decode_end - a)
+                        a += stats.display_us - display_before_decode;
                     /* mr_h264_frame_timing()'s fields only ever feed the
                      * --time stats report below; when timing isn't enabled
                      * h264_decode() never populates them (they read back as
@@ -5139,7 +5691,8 @@ int main(int argc, char **argv)
                         quit = 1;
                         continue;
                     }
-                    if (decode_status == MR_SKIPPED) {
+                    int picture_skipped = decode_status == MR_SKIPPED;
+                    if (picture_skipped) {
                         /*
                          * Turbo deliberately omitted this source picture.
                          * No display frame is queued, but its media-time slot
@@ -5153,6 +5706,7 @@ int main(int argc, char **argv)
                          */
                         decoded_index++;
                         stats.dropped++;
+                        if (drop_disposable) adaptive_skipped++;
                         if (smoosh_drop_req) smoosh_dropped++;
                         if (smoosh_audio_drop) smoosh_audio_dropped++;
                     } else if (smoosh_mode) {
@@ -5384,6 +5938,18 @@ int main(int argc, char **argv)
                             }
                             qcount++;
                             stats.queued++;
+                            /* Filling the audio buffer can take many more
+                             * pictures, which is a long black screen when
+                             * each needs seconds to decode. Show the first
+                             * one now. It stays queued for its own time. */
+                            if (!playback_started && !opening_picture_shown) {
+                                opening_picture_shown = 1;
+                                presenter.presenting = 1;
+                                show_queued_picture(&presenter, tail);
+                                presenter.presenting = 0;
+                                player_status(MR_PLAYER_STATE_OPENING, codec->name,
+                                              "First picture ready; buffering sound...");
+                            }
                             if (h264_pipeline_diag_enabled && h264_pipeline_stage < 2) {
                                 h264_pipeline_checkpoint_player("queue-copy",
                                                                 qcount, playback_started);
@@ -5409,6 +5975,10 @@ drain_decoded_output:
                         first_decoded_output = 0;
                         decode_status = mr_decoder_drain(&dec);
                     }
+                    if (h264_video && !picture_skipped)
+                        mr_video_budget_note(&g_video_budget, !droppable,
+                            (unsigned long)(monotonic_us() - cost_from_us) +
+                            g_show_us);
                 }
                 if (want_time && ready_before && due_before < 0) {
                     uint64_t refill_elapsed = monotonic_us() - refill_started;
@@ -5542,8 +6112,7 @@ drain_decoded_output:
             if (wait_us > 20000) wait_us = 20000;
             paced_sleep(wait_us, &trace, &stats);
         } else {
-            int ev = player_event(disp);
-            if (ev == MR_EV_QUIT) quit = 1;
+            if (player_defer_event(disp)) quit = 1;
             {
                 uint64_t delay_begin = monotonic_us();
                 Delay(1);
@@ -5674,7 +6243,13 @@ drain_decoded_output:
     if (audio) audio_set_running(audio, 0);
 
     if (benchmark) {
-        unsigned long elapsed_ms = (unsigned long)((benchmark_finished_us - benchmark_started_us) / 1000);
+        uint64_t elapsed_us = benchmark_finished_us - benchmark_started_us;
+        unsigned long elapsed_ms = (unsigned long)(elapsed_us / 1000);
+        unsigned long decoded_fps = rate_hundredths(stats.decoded, elapsed_us);
+        unsigned long presented_fps = rate_hundredths(stats.presented, elapsed_us);
+        mr_audio_diagnostics audio_diag;
+
+        audio_diagnostics(audio, &audio_diag);
         printf("benchmark: elapsed=%lu ms decoded=%u presented=%u dropped=%u "
                "drain-frames=%u stopped=%s\n", elapsed_ms, stats.decoded,
                stats.presented, stats.dropped,
@@ -5695,6 +6270,54 @@ drain_decoded_output:
                stats.yuv_rgb_frames ? (unsigned long)(stats.yuv_rgb_us / stats.yuv_rgb_frames) : 0UL,
                stats.presented ? (unsigned long)(stats.display_us / stats.presented) : 0UL,
                stats.decoded ? (unsigned long)(stats.h264_core_us / stats.decoded) : 0UL);
+        printf("benchmark rates: decoded=%lu.%02lu fps presented=%lu.%02lu fps\n",
+               decoded_fps / 100, decoded_fps % 100,
+               presented_fps / 100, presented_fps % 100);
+        printf("benchmark cadence: max-picture-gap=%lu us\n",
+               (unsigned long)benchmark_present_gap_us);
+        if (benchmark_timed_pictures)
+            printf("benchmark timeline: first-video=%lu ms last-video=%lu ms "
+                   "timed-pictures=%lu\n",
+                   (unsigned long)(benchmark_first_pts_us / 1000),
+                   (unsigned long)(benchmark_last_pts_us / 1000),
+                   benchmark_timed_pictures);
+        {
+            mr_http_timing ht;
+            mr_http_timing_get(&ht);
+            if (ht.connects)
+                printf("benchmark network: fetches=%lu total=%lu ms max=%lu ms "
+                       "connects=%lu kept=%lu tcp=%lu ms tls=%lu ms/%lu "
+                       "headers=%lu ms body=%lu ms\n", ht.fetches, ht.fetch_ms,
+                       ht.max_fetch_ms, ht.connects, ht.kept, ht.tcp_ms,
+                       ht.tls_ms, ht.tls_handshakes, ht.header_ms, ht.body_ms);
+        }
+        if (chat_draws)
+            printf("benchmark chat: draws=%lu total=%lu ms\n", chat_draws,
+                   (unsigned long)(chat_draw_us / 1000));
+        if (benchmark_subtitle_calls)
+            printf("benchmark subtitles: calls=%lu total=%lu us max=%lu us\n",
+                   benchmark_subtitle_calls, (unsigned long)benchmark_subtitle_us,
+                   (unsigned long)benchmark_subtitle_max_us);
+        if (!benchmark_first_picture_begin_us)
+            printf("benchmark startup: first-picture=%lu ms\n",
+                   (unsigned long)(benchmark_first_picture_us / 1000));
+        if (audio)
+            printf("benchmark audio: hardware-starvations=%lu fifo-dropped-samples=%lu silent=%lu ms longest=%lu ms\n",
+                   audio_diag.hardware_starvations, audio_diag.fifo_dropped_samples,
+                   audio_diag.silent_ms, audio_diag.longest_silent_ms);
+        if (benchmark_pcm_sink_us)
+            printf("benchmark PCM sink: total=%lu ms frames=%lu played=%lu ms\n",
+                   (unsigned long)(benchmark_pcm_sink_us / 1000),
+                   benchmark_pcm_frames,
+                   (unsigned long)(audio_elapsed_us(audio) / 1000));
+        if (benchmark_completed_seeks || benchmark_seek_begin_us)
+            printf("benchmark seek: completed=%u max-to-picture=%lu ms pending=%u\n",
+                   benchmark_completed_seeks,
+                   (unsigned long)(benchmark_max_seek_us / 1000),
+                   benchmark_seek_begin_us ? 1U : 0U);
+        if (h264_speed == H264_ADAPTIVE)
+            printf("benchmark adaptive: disposable-skipped=%lu\n",
+                   adaptive_skipped);
     }
     if (want_time && frames > 0) {
         unsigned long enc_ms = 0, blit_ms = 0;
@@ -5713,6 +6336,12 @@ drain_decoded_output:
             printf("Kalms conversion: %lu ms\n", blit_ms);
     }
 
+    if (subtitles) display_show_subtitle(disp, NULL);
+    if (resume_ready) {
+        if (!quit && input_eof) mr_resume_clear(&resume);
+        else if (position_status_last_pts_us > 1000000)
+            mr_resume_save(&resume, (uint64_t)position_status_last_pts_us);
+    }
     if (!quit && !auto_close_eof) {
         printf("played %d frames - press ESC or close the window to exit\n",
                frames);
@@ -5732,6 +6361,7 @@ drain_decoded_output:
     shutdown_checkpoint(want_time, "close audio output");
     if (audio) audio_close(audio);
     shutdown_checkpoint(want_time, "close display/P96 overlay");
+    chat_rows = 0;
     display_close(disp);
     shutdown_checkpoint(want_time, "close video decoder");
     mr_decoder_close(&dec);

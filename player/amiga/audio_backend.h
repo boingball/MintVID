@@ -30,6 +30,7 @@ typedef struct mr_audio_ops {
 
 struct mr_audio {
     const mr_audio_ops *ops;
+    volatile int input_finished; /* written by player, read by output worker */
 };
 
 /* audio_set_timing_mode()'s flag, read by every backend's worker. */

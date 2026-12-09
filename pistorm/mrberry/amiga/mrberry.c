@@ -11,6 +11,7 @@
 #include "../core/mr_http.h"
 #include "../core/mr_youtube.h"
 #include "../core/mr_twitch.h"
+#include "mrb_chat.h"   /* MintVID: Twitch chat in window mode */
 #include "../core/mr_hls.h"
 #include "hls_fetch.h"
 #include "mr_tls_pref.h"
@@ -328,6 +329,7 @@ static int m1_muted;
 static unsigned long m1_win;
 static int m1_win_seen;
 static int p58_switch;
+static int mrb_chat_wanted;          /* MintVID: --twitch-chat */
 static long p70_key_delta;           /* P96W70: sound offset key presses, ms */
 static int mrb_av_win_seen;
 static unsigned long mrb_av_win_later, mrb_av_win_earlier;
@@ -2742,6 +2744,7 @@ int main(int argc, char **argv)
                 else if (!strncmp(a, "--audio-rate=", 13)) { /* normal: default */ }
                 else if (!strcmp(a, "--audio-mono")) p67_mono = 1;
                 else if (!strcmp(a, "--no-audio")) p63_noaudio = 1;
+                else if (!strcmp(a, "--twitch-chat")) mrb_chat_wanted = 1;   /* MintVID */
                 else if (!strcmp(a, "--user-agent") && i + 1 < argc) {   /* MintVID streams */
                     strncpy(mrb_user_agent, argv[++i], sizeof mrb_user_agent - 1);
                 } else if (!strcmp(a, "--referer") && i + 1 < argc) {
@@ -2872,6 +2875,9 @@ int main(int argc, char **argv)
                              "Could not open the stream");
             return 10;
         }
+        /* MintVID: chat beside the window; full screen covers the Workbench. */
+        if (mrb_chat_wanted && mr_berryvp_stream_flags && mr_twitch_is_url(argv[1]))
+            mrb_chat_start(argv[1]);
     } else
     d = mr_demux_open_file(argv[1]);
     DBG_PRINTF("[D02] after mr_demux_open_file ptr=%p\n", (void *)d);
@@ -3248,6 +3254,7 @@ int main(int argc, char **argv)
         p65_hb(sent, n73_vqueued);
         if (p67_pa) mrb_paula_service(p67_pa);
         p70_apply_keys();
+        mrb_chat_service();
         if (p05_input_poll_stop()) {
             n76_hlog("P05_ESC_STOP");
             aborted = 1;
@@ -3292,6 +3299,7 @@ int main(int argc, char **argv)
                 p65_hb(sent, n73_vqueued);
                 if (p67_pa) mrb_paula_service(p67_pa);
                 p70_apply_keys();
+                mrb_chat_service();
                 Delay(1);
             }
             if (st != MR_OK) {

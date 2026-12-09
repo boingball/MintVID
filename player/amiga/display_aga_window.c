@@ -512,6 +512,8 @@ static int aw_poll(void *h)
             switch (code) {
             case 0x45: s->quit = 1; break;             /* ESC           */
             case 0x40: ev = MR_EV_PAUSE; break;        /* space         */
+            case 0x1A: ev = MR_EV_CHAPTER_BACK; break;
+            case 0x1B: ev = MR_EV_CHAPTER_FWD; break;
             case 0x4E: ev = MR_EV_SEEK_FWD; break;     /* cursor right  */
             case 0x4F: ev = MR_EV_SEEK_BACK; break;    /* cursor left   */
             case 0x4C: ev = MR_EV_VOLUME_UP; break;    /* cursor up     */

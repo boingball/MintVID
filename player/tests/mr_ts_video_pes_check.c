@@ -99,6 +99,7 @@ int main(void)
      * all (dropped once the PUSI packet above already satisfied and
      * emitted the "expected" 20 bytes). */
     p = packet(stream + 188 * 3, 0x0101, 0);
+    stream[188 * 3 + 3] |= 1;
     memset(p, 0x22, 184);
 
     if (mr_ts_open(&ts, stream, sizeof stream) != MR_OK) {
@@ -139,6 +140,38 @@ int main(void)
                             "data missing or corrupted\n", (unsigned long)i);
             return 1;
         }
+    mr_ts_close(&ts);
+    /* Missing payload and a reported transport error must not expose a
+     * short picture as if it were intact. Repeat through rewind. */
+    stream[188 * 3 + 3] = 0x12;
+    if (mr_ts_open(&ts, stream, sizeof stream) != MR_OK ||
+        mr_ts_next_packet(&ts, &pkt) != MR_EAGAIN) {
+        fprintf(stderr, "video PES with a missing TS packet was emitted\n");
+        return 1;
+    }
+    /* A repeated packet has the same counter and payload. The same counter
+     * on other data means packets are missing. */
+    stream[188 * 3 + 3] = 0x10;
+    mr_ts_rewind(&ts);
+    if (mr_ts_next_packet(&ts, &pkt) != MR_EAGAIN) {
+        fprintf(stderr, "unrelated packet was taken for a duplicate\n");
+        return 1;
+    }
+    memcpy(stream + 188 * 3, stream + 188 * 2, 188);
+    mr_ts_rewind(&ts);
+    if (mr_ts_next_packet(&ts, &pkt) != MR_OK || pkt.len != 175) {
+        fprintf(stderr, "duplicate packet was not ignored\n");
+        return 1;
+    }
+    p = packet(stream + 188 * 3, 0x0101, 0);
+    memset(p, 0x22, 184);
+    stream[188 * 3 + 3] = 0x11;
+    stream[188 * 3 + 1] |= 0x80;
+    mr_ts_rewind(&ts);
+    if (mr_ts_next_packet(&ts, &pkt) != MR_EAGAIN) {
+        fprintf(stderr, "video PES marked with a transport error was emitted\n");
+        return 1;
+    }
     mr_ts_close(&ts);
     puts("MPEG-TS video PES reassembly check passed");
     return 0;

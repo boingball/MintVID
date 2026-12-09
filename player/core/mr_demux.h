@@ -76,7 +76,9 @@ typedef enum {
     MR_CONTAINER_PS,
     MR_CONTAINER_RAW_MJPEG,
     MR_CONTAINER_RAW_MPEG4,
-    MR_CONTAINER_MKV
+    MR_CONTAINER_MKV,
+    MR_CONTAINER_MPEG_ES,
+    MR_CONTAINER_FMP4
 } mr_container;
 
 typedef struct mr_demux mr_demux;
@@ -139,6 +141,13 @@ int          mr_demux_source_is_cached(const mr_demux *d);
 
 const mr_video_info *mr_demux_video(const mr_demux *d);
 const mr_audio_info *mr_demux_audio(const mr_demux *d);
+unsigned            mr_demux_audio_track_count(const mr_demux *d);
+/* Zero-based supported track index. Select before reading the first packet. */
+int                 mr_demux_select_audio_track(mr_demux *d, unsigned index);
+unsigned            mr_demux_chapter_count(const mr_demux *d);
+/* Zero-based chapter index in presentation order. */
+int                 mr_demux_chapter_time(const mr_demux *d, unsigned index,
+                                          uint64_t *time_us);
 const char          *mr_demux_container_name(const mr_demux *d);
 /* Human-readable codec identities for diagnostics and GUI error reporting.
  * These describe tracks even when no decoder exists. */

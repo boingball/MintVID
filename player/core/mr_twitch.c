@@ -280,6 +280,16 @@ int mr_twitch_check_playlist(const char *channel, const char *master,
     return 1;
 }
 
+int mr_twitch_query(const char *json, const struct mr_http_options *options,
+                    char **reply, size_t *reply_len, size_t max_size)
+{
+    mr_http_options gql;
+    if (!mr_twitch_http_options_init(&gql, options)) return 0;
+    memcpy(gql.client_id, TWITCH_CLIENT_ID, sizeof TWITCH_CLIENT_ID);
+    return mr_http_post_json(TWITCH_GQL_URL, &gql, json, reply, reply_len,
+                             max_size);
+}
+
 int mr_twitch_resolve(const char *url, const struct mr_http_options *options,
                       char *out, size_t out_size)
 {

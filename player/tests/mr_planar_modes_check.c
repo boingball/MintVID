@@ -74,6 +74,7 @@ int main(void)
         mr_play_options options, restored;
         char args[4096], error[128];
         char *av[] = {"test", "--c2p", "shadow"};
+        char *adaptive[] = {"test", "--h264-speed=adaptive"};
         mr_play_options_default(&options);
         assert(mr_play_options_parse(&options, 3, av, error, sizeof error));
         assert(options.c2p == MR_C2P_SHADOW);
@@ -87,6 +88,10 @@ int main(void)
         restored.display = MR_DISPLAY_AGA;
         assert(mr_build_player_arguments(args, sizeof args, &restored, "clip.mp4", NULL, NULL));
         assert(strstr(args, "--fused32"));
+        assert(mr_play_options_parse(&restored, 2, adaptive, error, sizeof error));
+        assert(restored.h264_performance == MR_H264_PERF_ADAPTIVE);
+        assert(mr_build_player_arguments(args, sizeof args, &restored, "clip.mp4", NULL, NULL));
+        assert(strstr(args, "--h264-speed=adaptive") && strstr(args, "--dv-speed=quality"));
     }
 #if defined(MR_M68K_ASM)
     assert(asm_cases == 28); /* seven eligible shapes, four Bayer phases */

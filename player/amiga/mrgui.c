@@ -49,6 +49,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../core/mr_play_options.h"
+#define MR_TWITCH_OWN_DIALOG   /* twitch_dialog() below is the ReAction one */
 #include "mr_twitch_gui.h"
 #include "../iptv/mr_iptv.h"
 #include "mr_master_options.h"
@@ -78,7 +79,9 @@ static const char mrgui_stack_cookie[] __attribute__((used)) =
  * still be able to run the AGA/HAM controller. */
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
-struct Library *UtilityBase;
+/* UtilityBase is not ours: the C startup code needs it before main() (newer
+ * libnix compares environment names with it), so libnix opens and closes it.
+ * Defining it here left it NULL at that point and crashed every GCC 16 build. */
 struct Library *AslBase;
 struct Library *CyberGfxBase;
 struct Library *WindowBase;
@@ -126,7 +129,7 @@ static unsigned mode_count;
  * threaded through every read_play_options() caller's argument list, since
  * there is exactly one of it for the life of the window. Row i is
  * skip_after_ms[i]; update_skip_after() greys it out whenever it would have
- * no effect (Video: All Frames, or VQ Smoosh). */
+ * no effect (Video: All Frames, VQ Smoosh or VQ Adaptive). */
 static Object *g_skip_after;
 static const unsigned skip_after_ms[] = {200, 500, 700, 1000, 1500, 2000};
 #define SKIP_AFTER_ROWS (sizeof skip_after_ms / sizeof skip_after_ms[0])
@@ -217,7 +220,6 @@ static int open_reaction_classes(void)
         (CONST_STRPTR)"intuition.library", 39);
     GfxBase = (struct GfxBase *)OpenLibrary(
         (CONST_STRPTR)"graphics.library", 39);
-    UtilityBase = OpenLibrary((CONST_STRPTR)"utility.library", 39);
     AslBase = OpenLibrary((CONST_STRPTR)"asl.library", 39);
 
     /* Optional.  Its presence alone does not mean the current Workbench is
@@ -300,10 +302,6 @@ static void close_reaction_classes(void)
     if (AslBase) {
         CloseLibrary(AslBase);
         AslBase = NULL;
-    }
-    if (UtilityBase) {
-        CloseLibrary(UtilityBase);
-        UtilityBase = NULL;
     }
     if (GfxBase) {
         CloseLibrary((struct Library *)GfxBase);
@@ -444,7 +442,7 @@ static void read_play_options(Object *mode, Object *c2p, Object *h264,
      * keeps row 2 from ever landing here when it wouldn't actually engage. */
     options->scale_2x = selected_scale >= 1;
     options->copper_vdouble = selected_scale == 2;
-    options->h264_performance = selected_h264 <= MR_H264_PERF_SMOOSH
+    options->h264_performance = selected_h264 <= MR_H264_PERF_ADAPTIVE
                               ? (mr_h264_performance)selected_h264
                               : MR_H264_PERF_AUTO;
     options->audio_rate = selected_audio_rate == 1
@@ -504,7 +502,8 @@ static void update_skip_after(Object *mode, Object *h264, Object *video_mode,
     if (!g_skip_after) return;
     SetGadgetAttrs((struct Gadget *)g_skip_after, window, NULL,
                    GA_Disabled, (no_video || selected_video_mode != 1 ||
-                                 selected_h264 == MR_H264_PERF_SMOOSH)
+                                 selected_h264 == MR_H264_PERF_SMOOSH ||
+                                 selected_h264 == MR_H264_PERF_ADAPTIVE)
                                 ? TRUE : FALSE,
                    TAG_DONE);
 }
@@ -1498,6 +1497,273 @@ static void mrg_playlist_handle(mrg_playlist_window *p)
     }
 }
 
+static void free_twitch_favs(struct List *list)
+{
+    struct Node *node;
+    while ((node = RemHead(list)) != NULL)
+        FreeListBrowserNode(node);
+}
+
+static void fill_twitch_favs(struct List *list)
+{
+    int i;
+    free_twitch_favs(list);
+    for (i = 0; i < mr_twitch_fav_count; i++) {
+        struct Node *node = AllocListBrowserNode(1, LBNA_Column, 0,
+            LBNCA_Text, (ULONG)mr_twitch_favs[i], TAG_DONE);
+        if (!node)
+            return;
+        AddTail(list, node);
+    }
+}
+
+/* Ask for a Twitch channel and a quality over parent. 1 (and the URL in url)
+ * on Watch, Return or a double-clicked favourite; 0 on Cancel, the close gadget or Esc (which an active
+ * string gadget swallows, so only once the channel is left). The GadTools
+ * controller's version is mr_twitch_dialog() in mr_twitch_gui.h. */
+static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
+                         const char **why)
+{
+    struct List qualities, favs;
+    Object *channel, *quality, *watch, *cancel, *fav_list, *add, *remove;
+    Object *favs_label, *chat, *emotes, *chat_label;
+    Object *edit = NULL, *ticks = NULL;
+    Object *channel_label, *quality_label;
+    Object *buttons = NULL, *layout = NULL, *winobj = NULL;
+    struct Window *w = NULL;
+    struct Requester block;
+    ULONG sigmask = 0, result;
+    UWORD code;
+    int i, blocked = 0, accepted = 0, done = 0;
+
+    *why = "Could not open the Twitch window.";
+    mr_playlist_list_init(&qualities);
+    mr_playlist_list_init(&favs);
+    mr_twitch_prefs_load();
+    fill_twitch_favs(&favs);
+    for (i = 0; i < MR_TWITCH_Q_COUNT; i++)
+        if (!add_chooser_node(&qualities,
+                              (const char *)mr_twitch_quality_labels[i])) {
+            free_chooser_nodes(&qualities);
+            free_twitch_favs(&favs);
+            return 0;
+        }
+
+    channel = (Object *)NewObject(STRING_GetClass(), NULL,
+        GA_ID, MR_TW_STRING, GA_RelVerify, TRUE, GA_TabCycle, TRUE,
+        STRINGA_TextVal, (ULONG)mr_twitch_channel,
+        STRINGA_MaxChars, 80, STRINGA_MinVisible, 26, TAG_DONE);
+    quality = (Object *)NewObject(CHOOSER_GetClass(), NULL,
+        GA_ID, MR_TW_QUALITY, GA_RelVerify, TRUE,
+        CHOOSER_Labels, (ULONG)&qualities,
+        CHOOSER_Selected, (ULONG)mr_twitch_quality, TAG_DONE);
+    watch = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_OK, GA_Text, (ULONG)"Watch",
+        GA_RelVerify, TRUE, TAG_DONE);
+    cancel = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_CANCEL, GA_Text, (ULONG)"Cancel",
+        GA_RelVerify, TRUE, TAG_DONE);
+    fav_list = (Object *)NewObject(LISTBROWSER_GetClass(), NULL,
+        GA_ID, MR_TW_FAVS, GA_RelVerify, TRUE,
+        LISTBROWSER_Labels, (ULONG)&favs,
+        LISTBROWSER_AutoFit, TRUE, LISTBROWSER_ShowSelected, TRUE,
+        LISTBROWSER_MinVisible, 6, TAG_DONE);
+    add = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_ADD, GA_Text, (ULONG)"Add",
+        GA_RelVerify, TRUE, TAG_DONE);
+    remove = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_REMOVE, GA_Text, (ULONG)"Remove",
+        GA_RelVerify, TRUE, TAG_DONE);
+    chat = (Object *)NewObject(CHECKBOX_GetClass(), NULL,
+        GA_ID, MR_TW_CHAT, GA_RelVerify, TRUE,
+        GA_Text, (ULONG)"Under picture",
+        CHECKBOX_Checked, (ULONG)mr_twitch_chat, TAG_DONE);
+    emotes = (Object *)NewObject(CHECKBOX_GetClass(), NULL,
+        GA_ID, MR_TW_EMOTES, GA_RelVerify, TRUE,
+        GA_Text, (ULONG)"With emotes",
+        CHECKBOX_Checked, (ULONG)mr_twitch_emotes, TAG_DONE);
+    if (chat && emotes)
+        ticks = (Object *)NewObject(LAYOUT_GetClass(), NULL,
+            LAYOUT_Orientation, LAYOUT_ORIENT_HORIZ, LAYOUT_SpaceInner, TRUE,
+            LAYOUT_AddChild, (ULONG)chat,
+            LAYOUT_AddChild, (ULONG)emotes, TAG_DONE);
+    chat_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Chat", TAG_DONE);
+    favs_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Favourites", TAG_DONE);
+    channel_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Channel", TAG_DONE);
+    quality_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Quality", TAG_DONE);
+    if (add && remove)
+        edit = (Object *)NewObject(LAYOUT_GetClass(), NULL,
+            LAYOUT_Orientation, LAYOUT_ORIENT_HORIZ, LAYOUT_SpaceInner, TRUE,
+            LAYOUT_EvenSize, TRUE,
+            LAYOUT_AddChild, (ULONG)add,
+            LAYOUT_AddChild, (ULONG)remove, TAG_DONE);
+    if (channel && quality && watch && cancel && channel_label &&
+        quality_label && fav_list && favs_label && ticks && chat_label && edit)
+        buttons = (Object *)NewObject(LAYOUT_GetClass(), NULL,
+            LAYOUT_Orientation, LAYOUT_ORIENT_HORIZ, LAYOUT_SpaceInner, TRUE,
+            LAYOUT_EvenSize, TRUE,
+            LAYOUT_AddChild, (ULONG)watch,
+            LAYOUT_AddChild, (ULONG)cancel, TAG_DONE);
+    if (buttons)
+        layout = (Object *)NewObject(LAYOUT_GetClass(), NULL,
+            LAYOUT_Orientation, LAYOUT_ORIENT_VERT, LAYOUT_SpaceOuter, TRUE,
+            LAYOUT_SpaceInner, TRUE,
+            LAYOUT_AddChild, (ULONG)channel,
+            CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)channel_label,
+            LAYOUT_AddChild, (ULONG)quality,
+            CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)quality_label,
+            LAYOUT_AddChild, (ULONG)ticks,
+            CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)chat_label,
+            LAYOUT_AddChild, (ULONG)fav_list,
+            CHILD_Label, (ULONG)favs_label,
+            LAYOUT_AddChild, (ULONG)edit,
+            CHILD_WeightedHeight, 0,
+            LAYOUT_AddChild, (ULONG)buttons,
+            CHILD_WeightedHeight, 0, TAG_DONE);
+    if (layout)
+        winobj = (Object *)NewObject(WINDOW_GetClass(), NULL,
+            WA_Title, (ULONG)"MintVID Twitch", WA_Activate, TRUE,
+            WA_DepthGadget, TRUE, WA_DragBar, TRUE, WA_CloseGadget, TRUE,
+            WA_CustomScreen, (ULONG)parent->WScreen,
+            WA_IDCMP, IDCMP_GADGETUP | IDCMP_CLOSEWINDOW |
+                      IDCMP_REFRESHWINDOW | IDCMP_VANILLAKEY,
+            WINDOW_RefWindow, (ULONG)parent,
+            WINDOW_Position, WPOS_CENTERWINDOW,
+            WINDOW_ParentGroup, (ULONG)layout, TAG_DONE);
+    if (winobj)
+        w = (struct Window *)RA_OpenWindow(winobj);
+    if (w) {
+        *why = NULL;
+        blocked = mr_twitch_block_parent(parent, &block);
+        GetAttr(WINDOW_SigMask, winobj, &sigmask);
+        ActivateLayoutGadget((struct Gadget *)layout, w, NULL,
+                             (ULONG)channel);
+    } else
+        done = 1;
+
+    while (!done) {
+        Wait(sigmask);
+        while (!done &&
+               (result = RA_HandleInput(winobj, &code)) != WMHI_LASTMSG) {
+            switch (result & WMHI_CLASSMASK) {
+            case WMHI_CLOSEWINDOW:
+                done = 1;
+                break;
+            case WMHI_VANILLAKEY:
+                if ((result & WMHI_KEYMASK) == 27)
+                    done = 1;
+                break;
+            case WMHI_GADGETUP: {
+                ULONG id = result & WMHI_GADGETMASK;
+                /* Tab also ends the string gadget (code 9); Return is 0. */
+                int play = id == MR_TW_OK ||
+                           (id == MR_TW_STRING && code != 9);
+                if (id == MR_TW_CANCEL)
+                    done = 1;
+                else if (id == MR_TW_FAVS) {
+                    ULONG event = 0;
+                    LONG at = -1;
+                    GetAttr(LISTBROWSER_Selected, fav_list, (ULONG *)&at);
+                    GetAttr(LISTBROWSER_RelEvent, fav_list, &event);
+                    if (at >= 0 && at < mr_twitch_fav_count) {
+                        SetGadgetAttrs((struct Gadget *)channel, w, NULL,
+                                       STRINGA_TextVal,
+                                       (ULONG)mr_twitch_favs[at], TAG_DONE);
+                        play = event == LBRE_DOUBLECLICK;
+                    }
+                } else if (id == MR_TW_ADD || id == MR_TW_REMOVE) {
+                    LONG at = -1;
+                    int changed;
+                    if (id == MR_TW_ADD) {
+                        ULONG text = 0;
+                        GetAttr(STRINGA_TextVal, channel, &text);
+                        at = text ? mr_twitch_fav_add((const char *)text) : -1;
+                        changed = at >= 0;
+                    } else {
+                        GetAttr(LISTBROWSER_Selected, fav_list, (ULONG *)&at);
+                        changed = mr_twitch_fav_remove((int)at);
+                        at = -1;
+                    }
+                    if (changed) {
+                        SetGadgetAttrs((struct Gadget *)fav_list, w, NULL,
+                                       LISTBROWSER_Labels, ~0UL, TAG_DONE);
+                        fill_twitch_favs(&favs);
+                        SetGadgetAttrs((struct Gadget *)fav_list, w, NULL,
+                                       LISTBROWSER_Labels, (ULONG)&favs,
+                                       LISTBROWSER_Selected, (ULONG)at,
+                                       at >= 0 ? LISTBROWSER_MakeVisible
+                                               : TAG_IGNORE, (ULONG)at,
+                                       TAG_DONE);
+                        mr_twitch_prefs_save();
+                    } else
+                        DisplayBeep(w->WScreen);
+                }
+                if (play) {
+                    ULONG text = 0, selected = 0, checked = 0, pictures = 0;
+                    GetAttr(STRINGA_TextVal, channel, &text);
+                    GetAttr(CHOOSER_Selected, quality, &selected);
+                    GetAttr(CHECKBOX_Checked, chat, &checked);
+                    GetAttr(CHECKBOX_Checked, emotes, &pictures);
+                    if (text && mr_twitch_accept((const char *)text,
+                                                 (int)selected,
+                                                 checked != 0, pictures != 0,
+                                                 url, url_size))
+                        accepted = done = 1;
+                    else {
+                        DisplayBeep(w->WScreen);
+                        ActivateLayoutGadget((struct Gadget *)layout, w,
+                                             NULL, (ULONG)channel);
+                    }
+                }
+                break;
+            }
+            }
+        }
+    }
+
+    if (blocked)
+        EndRequest(&block, parent);
+    /* Each object belongs to the one it was added to. */
+    if (winobj)
+        DisposeObject(winobj);
+    else if (layout)
+        DisposeObject(layout);
+    else {
+        if (buttons)
+            DisposeObject(buttons);
+        else {
+            if (watch) DisposeObject(watch);
+            if (cancel) DisposeObject(cancel);
+        }
+        if (edit)
+            DisposeObject(edit);
+        else {
+            if (add) DisposeObject(add);
+            if (remove) DisposeObject(remove);
+        }
+        if (fav_list) DisposeObject(fav_list);
+        if (favs_label) DisposeObject(favs_label);
+        if (ticks)
+            DisposeObject(ticks);
+        else {
+            if (chat) DisposeObject(chat);
+            if (emotes) DisposeObject(emotes);
+        }
+        if (chat_label) DisposeObject(chat_label);
+        if (channel) DisposeObject(channel);
+        if (quality) DisposeObject(quality);
+        if (channel_label) DisposeObject(channel_label);
+        if (quality_label) DisposeObject(quality_label);
+    }
+    free_chooser_nodes(&qualities);
+    free_twitch_favs(&favs);
+    return accepted;
+}
+
 static void apply_gui_volume(Object *slider)
 {
     ULONG level = 64;
@@ -1731,7 +1997,7 @@ int main(void)
     if (!add_c2p_node(&c2p_modes, "Standard", MR_C2P_STANDARD) ||
         (mr_akiko_available() &&
          !add_c2p_node(&c2p_modes, "CD32", MR_C2P_AKIKO)) ||
-        !add_c2p_node(&c2p_modes, "Kalms", MR_C2P_KALMS) ||
+        !add_c2p_node(&c2p_modes, "Kalms (fastest)", MR_C2P_KALMS) ||
         /* The only other --2x-and-scale_2x-independent backend besides
          * Kalms - i.e. the one non-CD32 choice that actually qualifies for
          * Copper 2x (display_aga.c's copper_vdouble excludes Kalms/WPA/
@@ -1753,7 +2019,8 @@ int main(void)
         !add_chooser_node(&h264_modes, "Fast") ||
         !add_chooser_node(&h264_modes, "Turbo") ||
         !add_chooser_node(&h264_modes, "Turbo+") ||
-        !add_chooser_node(&h264_modes, "Smoosh"))
+        !add_chooser_node(&h264_modes, "Smoosh") ||
+        !add_chooser_node(&h264_modes, "Adaptive"))
         goto cleanup;
     if (!add_chooser_node(&skip_after_modes, "0.2s") ||
         !add_chooser_node(&skip_after_modes, "0.5s") ||
@@ -1823,7 +2090,7 @@ int main(void)
     initial_c2p = have_saved_options ? c2p_row(saved_options.c2p)
                                      : c2p_row(MR_C2P_KALMS);
     initial_h264 = have_saved_options &&
-                   saved_options.h264_performance <= MR_H264_PERF_SMOOSH
+                   saved_options.h264_performance <= MR_H264_PERF_ADAPTIVE
                  ? (ULONG)saved_options.h264_performance
                  : (ULONG)MR_H264_PERF_TURBO;
     initial_laced = have_saved_options && saved_options.laced ? TRUE : FALSE;
@@ -2400,7 +2667,7 @@ int main(void)
                 case G_TWITCH: {
                     const char *why = NULL;
                     char url[64];
-                    if (mr_twitch_dialog(window, url, sizeof(url), &why)) {
+                    if (twitch_dialog(window, url, sizeof(url), &why)) {
                         char line[96];
                         snprintf(line, sizeof(line), "Twitch: %s", url + 22);
                         set_info(info, window, line);

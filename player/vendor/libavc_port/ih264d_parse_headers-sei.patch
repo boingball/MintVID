@@ -1,0 +1,18 @@
+--- ih264d_parse_headers.c
++++ ih264d_parse_headers.c
+@@ -1333,10 +1333,11 @@
+                     if(!ps_dec->i4_decode_header)
+                     {
+                         ih264d_rbsp_to_sodb(ps_dec->ps_bitstrm);
+-                        i_status = ih264d_parse_sei_message(ps_dec, ps_bitstrm);
+-                        if(i_status != OK)
+-                            return i_status;
+-                        ih264d_parse_sei(ps_dec, ps_bitstrm);
++                        /* SEI is not needed to decode a picture. Twitch keyframes
++                         * carry messages this parser misreads, and returning its
++                         * error here marks the whole keyframe as damaged. */
++                        if(ih264d_parse_sei_message(ps_dec, ps_bitstrm) == OK)
++                            ih264d_parse_sei(ps_dec, ps_bitstrm);
+                     }
+                     break;
+                 case SEQ_PARAM_NAL:

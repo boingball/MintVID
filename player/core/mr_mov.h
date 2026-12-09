@@ -32,6 +32,9 @@ typedef struct {
 } mr_mov;
 
 mr_status mr_mov_open(mr_mov *m, const uint8_t *buf, size_t len);
+/* Only the track descriptions of a moov payload, for a fragmented file whose
+ * sample tables are empty. They keep pointing into moov. */
+mr_status mr_mov_open_header(mr_mov *m, const uint8_t *moov, uint32_t len);
 mr_status mr_mov_open_source(mr_mov *m, mr_source *source, size_t len);
 mr_status mr_mov_next_packet(mr_mov *m, mr_packet *pkt);
 void      mr_mov_rewind(mr_mov *m);

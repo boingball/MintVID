@@ -140,14 +140,8 @@ static unsigned aac_adts_frame_bytes(const unsigned char *p)
 /* `channels` is what d->pcm actually holds; the sink may get fewer (mono mode
  * drops everything but the first channel of a stereo buffer, for codecs whose
  * own decoder could not be asked for one channel). `stride` is normally
- * d->stride (see emit_pcm() below), except for MP2: pl_mpeg's polyphase
- * synthesis stage already decimates (see plm_audio_set_decim() in
- * core/pl_mpeg.h, set on d->mp2 at creation/reset), so feed_mp2() below
- * passes 1 here to avoid decimating that already-decimated output a second
- * time. d->decim_phase
- * is only ever advanced by the stride==1-bypassing path below, so it stays a
- * correct free-running phase across both uses - MP2's stride-1 calls never
- * touch it. */
+ * d->stride (see emit_pcm() below). MP2 sends its already-decimated PCM
+ * directly to the sink. */
 static long emit_pcm_stride(mr_audio_decoder *d, unsigned total_shorts,
                             unsigned rate, unsigned channels, unsigned stride,
                             mr_audio_pcm_sink sink, void *user)
@@ -477,23 +471,13 @@ static long feed_mp2(mr_audio_decoder *d, const uint8_t *data, uint32_t len,
                          (uint8_t *)(uintptr_t)data, len) != len)
         return -1;
     while ((samples = plm_audio_decode(d->mp2)) != NULL) {
-        /* Mono mode has pl_mpeg synthesise and pack a single channel, and
-         * plm_audio_set_decim(d->mp2, d->stride) (set at creation/reset) has
-         * pl_mpeg's polyphase synthesis stage already emit only the lanes
-         * that survive d->stride's decimation - samples->count is already
-         * PLM_AUDIO_SAMPLES_PER_FRAME/decim. So this feeds emit_pcm_stride()
-         * with an explicit stride of 1: the generic decimate-by-d->stride
-         * path in emit_pcm() must NOT run again here, or it would drop a
-         * further 1/stride of an already-decimated stream and both wreck the
-         * output rate and double the reduction. */
+        /* pl_mpeg has already packed the requested channels and decimation.
+         * The sink consumes the borrowed PCM before the next decode. */
         unsigned channels = (unsigned)plm_audio_get_channels(d->mp2);
-        unsigned shorts = samples->count * channels;
-        long got;
-        memcpy(d->pcm, samples->interleaved, shorts * sizeof d->pcm[0]);
-        got = emit_pcm_stride(d, shorts, d->source_rate, channels, 1,
-                              sink, user);
-        if (got < 0) return -1;
-        produced += got;
+        d->channels = channels;
+        if (sink && samples->count)
+            sink(user, samples->interleaved, samples->count, channels);
+        produced += samples->count;
     }
     return produced;
 }

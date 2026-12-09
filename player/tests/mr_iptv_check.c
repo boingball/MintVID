@@ -986,6 +986,20 @@ int main(void) {
                                               "DH0:a.mp4"));
     assert(!strcmp(args, "\"DH0:a.mp4\" --no-audio\n"));
     o.no_audio = 0;
+    /* Twitch chat reaches mrberry only in its window, and only for Twitch. */
+    o.twitch_chat = 1;
+    assert(mr_build_external_player_arguments(args, sizeof(args), &o,
+                                              "https://www.twitch.tv/kim"));
+    assert(!strstr(args, "--twitch-chat"));
+    o.display = MR_DISPLAY_PISTORM_WINDOW;
+    assert(mr_build_external_player_arguments(args, sizeof(args), &o,
+                                              "https://www.twitch.tv/kim"));
+    assert(strstr(args, " W=50 --twitch-chat\n"));
+    assert(mr_build_external_player_arguments(args, sizeof(args), &o,
+                                              "DH0:a.mp4"));
+    assert(!strstr(args, "--twitch-chat"));
+    o.display = MR_DISPLAY_PISTORM_PAULA;
+    o.twitch_chat = 0;
     assert(mr_build_player_arguments(args, sizeof(args), &o, url, NULL, NULL));
     assert(strstr(args, "--p96") && !strstr(args, "pistorm") &&
            !strstr(args, "--paula"));

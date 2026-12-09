@@ -65,9 +65,11 @@ mr_yuv420_dither8_m68k:
  *     t*793 + s + 258.
  *
  * A pixel's threshold is fixed per row and x&3, so each of the four lanes
- * of a 4-pixel group adds (t*793) << 8 to its luma value before the shift:
- * floor((x + k*256)/256) = floor(x/256) + k, so the shifted sum is already
- * the table index. Clipping, dithering and quantising are then one byte
+ * of a 4-pixel group adds mr_yuv_dither_q6_lane[t] to its luma value before
+ * the shift: (t*793) << 8, or for the 6x6x6 palette the dither step << 8
+ * into one table of 900 entries (see mr_yuv_dither.c). Since
+ * floor((x + k*256)/256) = floor(x/256) + k, the shifted sum is already the
+ * table index. Clipping, dithering and quantising are then one byte
  * lookup per channel, and the three lookups add up to the palette index.
  * Output is bit-identical to the C path (tests/mr_yuv_dither_check.c).
  *
@@ -139,17 +141,17 @@ mr_yuv420_dither8_m68k:
 	and.l	#3,%d6
 	lea	.Lyd_bayer4,%a4
 	lea	(%a4,%d6.l*4),%a4
+	lea	mr_yuv_dither_q6_lane,%a5	/* threshold -> offset << 8 */
 	moveq	#3,%d1
 .Lq6_lane:
 	moveq	#0,%d4
 	move.b	(%a4,%d1.l),%d4
-	mulu.w	#793,%d4
-	lsl.l	#8,%d4
+	move.l	(%a5,%d4.l*4),%d4
 	move.l	%d4,(%sp,%d1.l*4)
 	subq.l	#1,%d1
 	bpl.b	.Lq6_lane
 
-	lea	mr_yuv_dither_q6_tab+1032,%a4	/* entry (0, s=0) */
+	movea.l	mr_yuv_dither_q6_base,%a4	/* entry for s=0 (offset 0) */
 	lea	mr_yuv_dither_q6_block-2048,%a5	/* virtual index 0x200 */
 	move.l	#0x200,%d6
 

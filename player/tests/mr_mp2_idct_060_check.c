@@ -1,13 +1,5 @@
-/* Whole-transform regression for the 68060 fast path: plm_audio_idct36
- * (portable C) internally routes its multiplies through the trap-free
- * plm_audio_smul64_060 primitive when MR_CPU_68060 is defined (see
- * pl_mpeg.h and core/mr_cpu.h). Unlike mr_mp2_idct_check.c this
- * deliberately does NOT undef MR_M68K_ASM - that redirection exists only to
- * isolate the hand-tuned 68040 dump (plm_audio_idct36_m68k) from the rest
- * of the file's asm dispatch, and would also disable the 68060 guard under
- * test here. On 68060 plm_audio_idct36_m68k stays excluded regardless (see
- * its own !defined(MR_CPU_68060) guard), so nothing else gets pulled in and
- * no .S file needs linking. */
+/* Whole-transform regression for the 68060's narrow fixed-point multiply.
+ * Leave MR_M68K_ASM defined so plm_audio_idct36 uses that tier's C path. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +43,11 @@ int main(void)
         for (unsigned i = 0; i < sizeof extremes / sizeof extremes[0]; ++i)
             if (plm_audio_mul_q15(extremes[i], coefficients[c]) !=
                 reference_mul_q15(extremes[i], coefficients[c])) return 2;
+    }
+    for (unsigned i = 0; i < 8000; ++i) {
+        int32_t value = (int32_t)next(), coefficient = (int32_t)next();
+        if (plm_audio_mul_q15(value, coefficient) !=
+            reference_mul_q15(value, coefficient)) return 2;
     }
     for (int trial = 0; trial < 100; ++trial) {
         for (int i = 0; i < 32; ++i)

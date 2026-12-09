@@ -95,8 +95,8 @@ LIBDV_SRC="vendor/libdv/dv.c vendor/libdv/parse.c vendor/libdv/place.c \
       vendor/libdv/audio.c vendor/libdv/YV12.c vendor/libdv/YUY2.c"
 
 CORE="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
-      core/mr_youtube.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
-      core/mr_avi.c core/mr_mov.c core/mr_ts.c core/mr_ps.c \
+      core/mr_youtube.c core/mr_twitch.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
+      core/mr_avi.c core/mr_mov.c core/mr_ts.c core/mr_fmp4.c core/mr_ps.c \
       core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c core/mr_cinepak.c \
       core/mr_dither.c core/mr_dither_m68k.S core/mr_ham.c core/mr_ham_m68k.S core/mr_scale.c \
       core/mr_c2p.c core/mr_c2p_m68k.S \
@@ -107,7 +107,7 @@ CORE="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
       vendor/libmpeg2/libmpeg2/cpu_state.c vendor/libmpeg2/libmpeg2/decode.c \
       vendor/libmpeg2/libmpeg2/header.c vendor/libmpeg2/libmpeg2/idct.c \
       vendor/libmpeg2/libmpeg2/motion_comp.c vendor/libmpeg2/libmpeg2/motion_comp_swar.c vendor/libmpeg2/libmpeg2/slice.c \
-      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_h264.c \
+      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_avc.c core/mr_h264.c \
       core/mr_msvideo1.c core/mr_rle.c core/mr_rawvideo.c core/mr_yuv.c \
       core/mr_yuv_m68k.S core/mr_dv.c $LIBDV_SRC"
 
@@ -116,8 +116,8 @@ CORE="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
 # built this way already assembles/links fine: $MP2_ASM_060_SRC is proven
 # by the *_060_check builds above, which link it at -mcpu=68060 too).
 CORE_060="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
-      core/mr_youtube.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
-      core/mr_avi.c core/mr_mov.c core/mr_ts.c core/mr_ps.c \
+      core/mr_youtube.c core/mr_twitch.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c \
+      core/mr_avi.c core/mr_mov.c core/mr_ts.c core/mr_fmp4.c core/mr_ps.c \
       core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c core/mr_cinepak.c \
       core/mr_dither.c core/mr_dither_m68k.S core/mr_ham.c core/mr_ham_m68k.S core/mr_scale.c \
       core/mr_c2p.c core/mr_c2p_m68k.S \
@@ -127,12 +127,16 @@ CORE_060="core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
       vendor/libmpeg2/libmpeg2/cpu_state.c vendor/libmpeg2/libmpeg2/decode.c \
       vendor/libmpeg2/libmpeg2/header.c vendor/libmpeg2/libmpeg2/idct.c \
       vendor/libmpeg2/libmpeg2/motion_comp.c vendor/libmpeg2/libmpeg2/motion_comp_swar.c vendor/libmpeg2/libmpeg2/slice.c \
-      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_h264.c \
+      core/mr_mpeg4.c core/mr_msmpeg4v2.c core/mr_wmv.c core/mr_wmv2.c core/mr_h263.c core/mr_avc.c core/mr_h264.c \
       core/mr_msvideo1.c core/mr_rle.c core/mr_rawvideo.c core/mr_yuv.c \
       core/mr_yuv_m68k.S core/mr_dv.c $LIBDV_SRC"
+make -s build/libavc/ih264d_api.c build/libavc/ih264d_parse_headers.c \
+    build/libavc/ih264d_dpb_mgr.c
 LIBAVC_SRC="$(printf '%s\n' vendor/libavc/common/*.c \
     | grep -v -e ithread.c -e ih264_resi_trans_quant.c -e ih264_trans_data.c) \
-    $(printf '%s\n' vendor/libavc/decoder/*.c) \
+    $(printf '%s\n' vendor/libavc/decoder/*.c | grep -v -e '/ih264d_api.c$' -e '/ih264d_parse_headers.c$' \
+        -e '/ih264d_dpb_mgr.c$') \
+    build/libavc/ih264d_api.c build/libavc/ih264d_parse_headers.c build/libavc/ih264d_dpb_mgr.c \
     vendor/libavc_port/ih264d_function_selector_port.c \
     vendor/libavc_port/ih264_mc_degrade.c \
     vendor/libavc_port/ih264_pad_wpred_port.c \

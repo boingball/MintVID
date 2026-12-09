@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_FRAMES 128
+#define MAX_FRAMES 256
 
 typedef struct {
     uint64_t pts;
@@ -56,15 +56,17 @@ static void keep(decode_run *run, mr_decoder *dec)
                fr->data + (size_t)y * fr->stride, (size_t)fr->width * 3u);
 }
 
-/* drop_mode: 0 = never, 1 = every packet, 2 = two packets in three. */
-static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
-                   decode_run *run)
+/* 0 = full decode, 1 = keyframes, 2 = Smoosh, 3 = disposable B only,
+ * n > 3 = Smoosh keeping one picture in n. */
+static void decode_from(const char *path, mr_h264_speed_mode speed, int drop_mode,
+                        uint64_t seek_us, decode_run *run)
 {
     mr_demux *dx = mr_demux_open_file(path);
     const mr_video_info *vi;
     mr_decoder dec;
     mr_packet pkt;
     unsigned long index = 0;
+    uint64_t landed = 0;
 
     memset(run, 0, sizeof *run);
     if (!dx) { fprintf(stderr, "cannot open %s\n", path); exit(1); }
@@ -73,22 +75,47 @@ static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
     assert(mr_decoder_open_config(&dec, &mr_codec_h264, vi->width, vi->height,
                                   vi->config, vi->config_len) == MR_OK);
     assert(mr_h264_set_speed_mode(&dec, speed));
+    if (seek_us) {
+        /* Warm the decoder and abandon its compressed and reordered pictures
+         * as a player seek would. Keep the next clip's original timestamps. */
+        unsigned n;
+        mr_h264_set_drop_disposable(&dec, drop_mode == 3);
+        for (n = 0; n < 12 && mr_demux_next_packet(dx, &pkt) == MR_OK;) {
+            mr_status st;
+            if (!pkt.is_video || !pkt.len) continue;
+            mr_h264_set_input_annexb(&dec, pkt.is_annexb);
+            st = mr_decoder_decode(&dec, pkt.data, pkt.len);
+            assert(st == MR_OK || st == MR_EAGAIN || st == MR_SKIPPED);
+            n++;
+        }
+        assert(n == 12);
+        assert(mr_demux_seek(dx, seek_us, &landed) == MR_OK);
+        assert(landed > 0 && landed <= seek_us);
+        assert(mr_decoder_reset(&dec) == MR_OK);
+        assert(mr_h264_set_speed_mode(&dec, speed));
+    }
     while (mr_demux_next_packet(dx, &pkt) == MR_OK) {
         mr_status st;
         if (!pkt.is_video || !pkt.len) continue;
         mr_h264_set_input_annexb(&dec, pkt.is_annexb);
-        mr_h264_set_input_pts(&dec, 1, (uint64_t)index * 1000u);
+        assert(!seek_us || pkt.has_pts);
+        mr_h264_set_input_pts(&dec, 1, seek_us ? pkt.pts_us : (uint64_t)index * 1000u);
         mr_h264_set_drop_nonsync(&dec, drop_mode == 1 ||
-                                       (drop_mode == 2 && index % 3u != 0));
+                                       (drop_mode == 2 && index % 3u != 0) ||
+                                       (drop_mode > 3 &&
+                                        index % (unsigned)drop_mode != 0));
+        mr_h264_set_drop_disposable(&dec, drop_mode == 3);
         index++;
         st = mr_decoder_decode(&dec, pkt.data, pkt.len);
         if (st == MR_SKIPPED) { run->skipped++; continue; }
         if (st == MR_EAGAIN) continue;
-        /* A P/B picture whose references Smoosh dropped may be refused by
-         * libavc outright (seen on B-frame streams, never on Baseline).
-         * mrplay logs it and carries on exactly like this; the keyframe
-         * checks below prove the decoder resynchronises afterwards. */
-        if (st == MR_EFORMAT && drop_mode == 2) { run->errors++; continue; }
+        /* Counted so that the checks can say how many: there must be none.
+         * libavc used to refuse every picture after the first dropped one on
+         * Twitch's streams, which left Smoosh showing only keyframes. */
+        if (st == MR_EFORMAT && (drop_mode == 2 || drop_mode > 3)) {
+            run->errors++;
+            continue;
+        }
         if (st != MR_OK) {
             fprintf(stderr, "%s: decode error %d at packet %lu (drop mode %d)\n",
                     path, (int)st, index - 1, drop_mode);
@@ -99,6 +126,12 @@ static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
     while (mr_decoder_flush(&dec) == MR_OK) keep(run, &dec);
     mr_decoder_close(&dec);
     mr_demux_close(dx);
+}
+
+static void decode(const char *path, mr_h264_speed_mode speed, int drop_mode,
+                   decode_run *run)
+{
+    decode_from(path, speed, drop_mode, 0, run);
 }
 
 static const frame_copy *find(const decode_run *run, uint64_t pts)
@@ -114,10 +147,84 @@ static int same(const frame_copy *a, const frame_copy *b)
     return a && b && a->len == b->len && !memcmp(a->data, b->data, a->len);
 }
 
+static void check_classification(const char *path)
+{
+    const uint8_t disposable[] = {0, 0, 0, 2, 0x01, 0xa8};
+    const uint8_t reference_b[] = {0, 0, 0, 2, 0x41, 0xa8};
+    const uint8_t nonreference_p[] = {0, 0, 0, 2, 0x01, 0xe0};
+    const uint8_t idr[] = {0, 0, 0, 2, 0x65, 0xb8};
+    const uint8_t metadata[] = {0, 0, 0, 2, 0x06, 0x80, 0, 0, 0, 2, 0x01, 0xa8};
+    const uint8_t ambiguous[] = {0, 0, 0, 2, 0x01, 0xa8, 0, 0, 0, 2, 0x01, 0xa8};
+    const uint8_t invalid_slice[] = {0, 0, 0, 2, 0x01, 0x80};
+    const uint8_t trailing_aud[] = {0, 0, 0, 2, 0x01, 0xa8, 0, 0, 0, 2, 0x09, 0xf0};
+    mr_demux *dx = mr_demux_open_file(path);
+    const mr_video_info *vi;
+    mr_decoder dec;
+    uint8_t pps[260] = {0};
+    unsigned offset, size;
+    assert(dx);
+    vi = mr_demux_video(dx);
+    assert(vi && vi->config_len >= 5 && (vi->config[4] & 3) == 3);
+    assert(mr_decoder_open_config(&dec, &mr_codec_h264, vi->width, vi->height,
+                                  vi->config, vi->config_len) == MR_OK);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 0) ==
+           MR_H264_SAMPLE_DISPOSABLE);
+    assert(mr_h264_classify_sample(&dec, reference_b, sizeof reference_b, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, nonreference_p, sizeof nonreference_p, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, idr, sizeof idr, 0) == MR_H264_SAMPLE_IDR);
+    assert(mr_h264_classify_sample(&dec, metadata, sizeof metadata, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, ambiguous, sizeof ambiguous, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, invalid_slice, sizeof invalid_slice, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, trailing_aud, sizeof trailing_aud, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable - 1, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 1) ==
+           MR_H264_SAMPLE_KEEP);
+
+    /* The first PPS from the fixture's avcC, repeated in-band. A decoder
+     * that accepted a new parameter set must stop assuming the old one. */
+    assert((vi->config[5] & 31) == 1);
+    offset = 8 + mr_rb16(vi->config + 6);
+    assert(offset + 3 < vi->config_len && vi->config[offset++] == 1);
+    size = mr_rb16(vi->config + offset);
+    assert(size && size <= sizeof pps - 4 && offset + 2 + size <= vi->config_len);
+    pps[2] = (uint8_t)(size >> 8);
+    pps[3] = (uint8_t)size;
+    memcpy(pps + 4, vi->config + offset + 2, size);
+    assert((pps[4] & 31) == 8);
+    mr_decoder_decode(&dec, pps, size + 4);
+    assert(mr_h264_classify_sample(&dec, disposable, sizeof disposable, 0) ==
+           MR_H264_SAMPLE_KEEP);
+    mr_decoder_close(&dec);
+    mr_demux_close(dx);
+}
+
 static void release(decode_run *run)
 {
     int i;
     for (i = 0; i < run->n; i++) free(run->f[i].data);
+}
+
+static void check_disposable(const char *path, int should_skip, uint64_t seek_us)
+{
+    decode_run full, adaptive;
+    int i;
+    decode_from(path, MR_H264_SPEED_QUALITY, 0, seek_us, &full);
+    decode_from(path, MR_H264_SPEED_QUALITY, 3, seek_us, &adaptive);
+    assert((adaptive.skipped > 0) == should_skip);
+    assert(adaptive.n + adaptive.skipped == full.n);
+    for (i = 0; i < adaptive.n; ++i)
+        assert(same(&adaptive.f[i], find(&full, adaptive.f[i].pts)));
+    printf("  %s%s: adaptive kept %d exact pictures, skipped %d\n",
+           path, seek_us ? " after seek" : "", adaptive.n, adaptive.skipped);
+    release(&adaptive);
+    release(&full);
 }
 
 static void check_file(const char *path, int expect_keys, int baseline)
@@ -148,7 +255,7 @@ static void check_file(const char *path, int expect_keys, int baseline)
     /* Partial drops: real drops, keyframes heal exactly. Baseline (every
      * picture a P, the YouTube case) must never be refused at all. */
     assert(mosh.skipped > 0);
-    if (baseline) assert(mosh.errors == 0);
+    assert(mosh.errors == 0);
     assert(mosh.n + mosh.skipped + mosh.errors == full.n);
     for (i = 0; i < keys.n; i++) {
         const frame_copy *m = find(&mosh, keys.f[i].pts);
@@ -221,9 +328,32 @@ static void check_turbo_plus_low_delay(const char *path, int expect_keys)
     mr_demux_close(dx);
 }
 
-int main(void)
+/* Every picture Smoosh keeps must decode, however many were dropped before it:
+ * 17 and more wrap the 4-bit frame_num round to a picture still held.
+ * Odd, so that the kept ones are not all B pictures, which Smoosh skips. */
+static void check_kept_pictures(const char *path)
+{
+    static const int keep_one_in[] = { 5, 7, 9, 17, 23 };
+    decode_run keys, mosh;
+    unsigned i;
+    decode(path, MR_H264_SPEED_QUALITY, 1, &keys);
+    for (i = 0; i < sizeof keep_one_in / sizeof keep_one_in[0]; i++) {
+        decode(path, MR_H264_SPEED_SMOOSH, keep_one_in[i], &mosh);
+        printf("%s: drop pattern %d: %d shown (%d keyframes), %d dropped, "
+               "%d refused\n", path, keep_one_in[i], mosh.n, keys.n,
+               mosh.skipped, mosh.errors);
+        assert(mosh.errors == 0);
+        assert(mosh.n > keys.n);
+        release(&mosh);
+    }
+    release(&keys);
+}
+
+int main(int argc, char **argv)
 {
     decode_run turbo;
+    check_kept_pictures("tests/assets/test_h264_refs_b0.ts");
+    check_kept_pictures("tests/assets/test_h264_refs_b3.ts");
     /* Baseline, no B-frames, keyframe every 12 of 36 frames: the YouTube
      * itag 18 shape Smoosh exists for. MP4 = AVCC input, TS = Annex-B. */
     check_file("tests/assets/test_h264_gop.mp4", 3, 1);
@@ -231,6 +361,17 @@ int main(void)
     /* High profile with B-frames (CABAC, reordering): 2 keyframes. */
     check_file("tests/assets/test_h264_high.mp4", 2, 0);
     check_file("tests/assets/test_h264_aac.ts", 2, 0);
+    check_classification("tests/assets/test_h264_high.mp4");
+    check_disposable("tests/assets/test_h264_gop.mp4", 0, 0);
+    check_disposable("tests/assets/test_h264_high.mp4", 1, 0);
+    check_disposable("tests/assets/test_h264_aac.ts", 0, 0);
+    if (argc >= 2) {
+        check_disposable(argv[1], 1, 0);
+        /* The one-file Matroska fixture has real per-packet PTS after a
+         * seek. The MP4/TS transport pair uses packet IDs instead. */
+        if (argc == 2) check_disposable(argv[1], 1, 3000000);
+    }
+    if (argc >= 3) check_disposable(argv[2], 0, 0);
 
     check_turbo_plus_low_delay("tests/assets/test_h264_high.mp4", 2);
     check_turbo_plus_low_delay("tests/assets/test_h264_aac.ts", 2);
