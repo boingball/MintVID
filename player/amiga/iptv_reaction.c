@@ -91,7 +91,8 @@ static int read_player_status_snapshot(mr_player_status *out) {
 }
 
 struct IntuitionBase *IntuitionBase;
-struct Library *UtilityBase, *WindowBase, *LayoutBase, *ButtonBase;
+/* UtilityBase belongs to libnix, see mrgui.c. */
+struct Library *WindowBase, *LayoutBase, *ButtonBase;
 struct Library *ChooserBase, *ListBrowserBase, *StringBase, *LabelBase;
 
 enum {
@@ -128,7 +129,6 @@ static const char *country_code(ULONG selected) {
 static int open_classes(void) {
   IntuitionBase = (struct IntuitionBase *)OpenLibrary(
       (CONST_STRPTR) "intuition.library", 39);
-  UtilityBase = OpenLibrary((CONST_STRPTR) "utility.library", 39);
   WindowBase = OpenLibrary((CONST_STRPTR) "window.class", IPTV_CLASS_VERSION);
   LayoutBase =
       OpenLibrary((CONST_STRPTR) "gadgets/layout.gadget", IPTV_CLASS_VERSION);
@@ -162,7 +162,6 @@ static void close_classes(void) {
   CLOSE_BASE(ButtonBase);
   CLOSE_BASE(LayoutBase);
   CLOSE_BASE(WindowBase);
-  CLOSE_BASE(UtilityBase);
   CLOSE_BASE(IntuitionBase);
 #undef CLOSE_BASE
 }

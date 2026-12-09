@@ -58,7 +58,8 @@ MINTVID_DECLARE_VERSION(ytgui_version_tag, "ytgui");
 #define MRPLAY_LOG_FILE "RAM:MintVID.log"
 
 struct IntuitionBase *IntuitionBase;
-struct Library *UtilityBase, *WindowBase, *LayoutBase, *ButtonBase;
+/* UtilityBase belongs to libnix, see mrgui.c. */
+struct Library *WindowBase, *LayoutBase, *ButtonBase;
 struct Library *ChooserBase, *ListBrowserBase, *StringBase, *LabelBase;
 
 enum {
@@ -120,7 +121,6 @@ static int open_classes(void)
 {
     IntuitionBase = (struct IntuitionBase *)OpenLibrary(
         (CONST_STRPTR)"intuition.library", 39);
-    UtilityBase = OpenLibrary((CONST_STRPTR)"utility.library", 39);
     WindowBase = OpenLibrary((CONST_STRPTR)"window.class", YT_CLASS_VERSION);
     LayoutBase = OpenLibrary((CONST_STRPTR)"gadgets/layout.gadget",
                              YT_CLASS_VERSION);
@@ -151,7 +151,6 @@ static void close_classes(void)
     CLOSE_BASE(ButtonBase);
     CLOSE_BASE(LayoutBase);
     CLOSE_BASE(WindowBase);
-    CLOSE_BASE(UtilityBase);
     CLOSE_BASE(IntuitionBase);
 #undef CLOSE_BASE
 }

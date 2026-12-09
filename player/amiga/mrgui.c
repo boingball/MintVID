@@ -78,7 +78,9 @@ static const char mrgui_stack_cookie[] __attribute__((used)) =
  * still be able to run the AGA/HAM controller. */
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
-struct Library *UtilityBase;
+/* UtilityBase is not ours: the C startup code needs it before main() (newer
+ * libnix compares environment names with it), so libnix opens and closes it.
+ * Defining it here left it NULL at that point and crashed every GCC 16 build. */
 struct Library *AslBase;
 struct Library *CyberGfxBase;
 struct Library *WindowBase;
@@ -217,7 +219,6 @@ static int open_reaction_classes(void)
         (CONST_STRPTR)"intuition.library", 39);
     GfxBase = (struct GfxBase *)OpenLibrary(
         (CONST_STRPTR)"graphics.library", 39);
-    UtilityBase = OpenLibrary((CONST_STRPTR)"utility.library", 39);
     AslBase = OpenLibrary((CONST_STRPTR)"asl.library", 39);
 
     /* Optional.  Its presence alone does not mean the current Workbench is
@@ -300,10 +301,6 @@ static void close_reaction_classes(void)
     if (AslBase) {
         CloseLibrary(AslBase);
         AslBase = NULL;
-    }
-    if (UtilityBase) {
-        CloseLibrary(UtilityBase);
-        UtilityBase = NULL;
     }
     if (GfxBase) {
         CloseLibrary((struct Library *)GfxBase);
