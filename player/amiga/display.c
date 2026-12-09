@@ -8,6 +8,7 @@
  */
 #include "amiga_display.h"
 #include "display_backend.h"
+#include "chat_window.h"
 #include "../core/mr_yuv.h"
 #include "../core/mr_types.h"
 
@@ -559,21 +560,30 @@ void display_show_subtitle(amiga_display *d, const char *text)
 
 void display_set_chat(int on) { g_display_chat = on != 0; }
 
+/* A backend that cannot put chat beside its picture (RTG, the AGA window
+ * modes) gets a chat window of its own (chat_window.c). */
 int display_chat_size(amiga_display *d, int *cols, int *rows)
 {
-    return d && d->be->chat_size && d->be->chat_size(d->h, cols, rows);
+    if (!d || !g_display_chat) return 0;
+    if (d->be->chat_size) return d->be->chat_size(d->h, cols, rows);
+    return chat_window_size(cols, rows);
 }
 
 void display_show_chat(amiga_display *d, const struct mr_chat_row *rows,
                        int count, const struct mr_emotes *emotes)
 {
-    if (d && d->be->show_chat) d->be->show_chat(d->h, rows, count, emotes);
+    if (!d || !g_display_chat) return;
+    if (d->be->show_chat) d->be->show_chat(d->h, rows, count, emotes);
+    else if (!d->be->chat_size) chat_window_show(rows, count, emotes);
 }
 
-/* 16 pixels, or 32 where a pixel is half as wide. */
+/* 16 pixels, or 32 where a pixel is half as wide; 0 when emotes cannot be
+ * drawn. */
 int display_chat_emote_cols(amiga_display *d)
 {
     int cols = 0, rows;
+    if (d && g_display_chat && !d->be->chat_size)
+        return chat_window_emote_cols();
     return display_chat_size(d, &cols, &rows) && cols > 40 ? 4 : 2;
 }
 
@@ -641,6 +651,7 @@ void display_set_status(amiga_display *d, const char *text)
 void display_close(amiga_display *d)
 {
     if (!d) return;
+    chat_window_close();
     d->be->close(d->h);
     free(d->yuv422_fallback_buf);
     free(d);

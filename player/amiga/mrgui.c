@@ -1997,7 +1997,7 @@ int main(void)
     if (!add_c2p_node(&c2p_modes, "Standard", MR_C2P_STANDARD) ||
         (mr_akiko_available() &&
          !add_c2p_node(&c2p_modes, "CD32", MR_C2P_AKIKO)) ||
-        !add_c2p_node(&c2p_modes, "Kalms", MR_C2P_KALMS) ||
+        !add_c2p_node(&c2p_modes, "Kalms (fastest)", MR_C2P_KALMS) ||
         /* The only other --2x-and-scale_2x-independent backend besides
          * Kalms - i.e. the one non-CD32 choice that actually qualifies for
          * Copper 2x (display_aga.c's copper_vdouble excludes Kalms/WPA/

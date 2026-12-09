@@ -3652,10 +3652,12 @@ int main(int argc, char **argv)
         } else
             printf("chat: #%s, %d rows of %d, %d emotes\n", chat_channel,
                    chat_rows, chat_cols, chat_emote_set.count);
-        if (chat_emote_set.count) {
+        /* Without a way to draw them (an 8-bit Workbench under the chat
+         * window), emote words stay as text. */
+        if (chat_rows && chat_emote_set.count &&
+            (chat_emote_use.cols = display_chat_emote_cols(disp)) > 0) {
             chat_emote_use.find = find_chat_emote;
             chat_emote_use.set = &chat_emote_set;
-            chat_emote_use.cols = display_chat_emote_cols(disp);
         }
     }
     /* Everything printed so far (codec probe, media info, display backend)
