@@ -14,26 +14,60 @@ MintVID is a multi-codec video player for accelerated 68k Amigas, from
 It supports native chipset and RTG output, local files, HTTP/HTTPS, HLS,
 IPTV and public YouTube playback.
 
-WHAT'S NEW IN 1.5.0
+WHAT'S NEW IN 1.5.0 "SMOOTH OPERATOR"
 
-  - PiStorm: VideoCore decoding. With a Raspberry Pi 4 or CM4 and the
-    VideoCore stack (videocodec.library), H.264 and MJPEG are decoded
-    and scaled on the Pi; 1080p plays full screen at 30 fps. Anything
-    the VPU cannot take plays in software as before.
-  - PiStorm: hardware H.264 with the mrberry player by Michael
-    (MichiB210), in the MintVID040 drawer. The Pi's VideoCore decodes up
-    to 1080p in full screen or in a Workbench window, with Paula sound,
-    on the normal Emu68 kernel (Pi 3A+ and CM4). Install
-    PiStorm/Libs/berryvp.library and set gpu_mem in config.txt; see
-    PISTORM below and PiStorm/ReadMe-PiStorm.
-  - P96 (Fullscreen) also opens 16-bit little-endian, 24-bit RGB and
-    32-bit BGRA screens.
-  - AHI audio output: pick an AHI unit in the new Audio output list.
-    AHI plays the source's own sample rate.
+A major upgrade over 1.4. Saved controller settings are reset once.
+
+Smoother playback on 68030/68060
+  - Adaptive video quality: when the CPU falls behind, MintVID steps
+    H.264 down (skip B pictures, Turbo, Smoosh, keyframes only) and steps
+    back up once it keeps up again. YouTube live and Twitch stay
+    watchable for hours.
+  - Smoosh keeps decoding after it drops a picture. A new Smoosh choice
+    in both controllers picks the look in fast motion: Smear (fastest),
+    Clean (holds the picture until the next keyframe) or Deblock
+    (softer edges).
+  - Faster H.264 motion compensation, MJPEG decoded straight to YUV,
+    and a 16-bit MP2 synthesis window on the 68060.
+  - 256-colour AGA dithering now uses one small table: the conversion
+    time per frame dropped from 16.2 to 9.5 ms on a real A1200/060, and
+    stereo MPEG-1 plays without gaps.
+  - MPEG-1/2 pictures are shown at their presentation time. The first
+    picture appears while the sound is still buffering.
+  - The C2P list names Kalms as the fastest choice.
+  - New MintVID020 drawer for 68020 machines.
+
+Files and streams
+  - Matroska: pick the audio track, use chapters, resume where you left
+    off. SubRip (.srt) captions in the video window.
+  - HLS: fragmented MP4 segments, one HTTPS connection kept between
+    segments, interrupted downloads resumed.
+  - YouTube asks again when a video comes back without a link. YouTube
+    live works.
   - Reconnecting to a live stream no longer reopens the video decoder
     with the old stream's codec data.
 
-  Saved controller settings are reset once by this update.
+Twitch (experimental)
+  - Live channels from the new Twitch button: 060 fast (160p), 360p, or
+    Best (up to 720p, for a PiStorm). Favourite channels are kept.
+  - Chat with emotes: under the picture, in its own window on RTG and
+    AGA window modes, and beside the PiStorm window.
+  - Keeps playing through ads and stream changes.
+
+PiStorm
+  - Hardware H.264 through the Pi's VideoCore, with mrberry and
+    berryvp.library by Michael (MichiB210). Up to 1080p, full screen on
+    the Pi's HDMI or in a Workbench window, with Paula sound. Tested on
+    a PiStorm Classic / PiStorm 600 with a Raspberry Pi 3A+ and on a
+    PiStorm32 lite with a CM4, Emu68 1.0.7 and 1.1. No patched kernel is
+    needed.
+  - Pi 4 / CM4 VideoCore decoding through videocodec.library is built
+    in, but it is untested on real hardware so far and needs a newer
+    Emu68 with the VideoCore driver stack (see PISTORM).
+  - P96 full screen also opens 16-, 24- and 32-bit VideoCore.card
+    formats. The PiStorm display modes are only offered on a PiStorm.
+  - AHI audio output on any machine: pick a unit in the new Audio
+    output list.
 
 WHAT'S NEW IN 1.4.1
 
@@ -164,24 +198,26 @@ practical playback performance depend on the hardware underneath it.
 
 PISTORM
 
-The PiStorm drawer adds hardware-accelerated playback for PiStorm
-accelerators running Emu68, with the mrberry player and berryvp.library by
-Michael (MichiB210). The Raspberry Pi's VideoCore decodes H.264 (up to
-1080p) and shows it full screen on the Pi's HDMI output or in a window on a
-Picasso96 Workbench; sound plays through Paula with MintVID's own decoders.
-Local files, YouTube, IPTV and HTTP(S) streams all play this way.
+Raspberry Pi 3A+ (PiStorm Classic, PiStorm 600) and CM4 (PiStorm32 lite),
+with mrberry:
+  1. Open the EMU68BOOT partition of the PiStorm's SD card (it mounts on
+     Workbench) and edit config.txt: set gpu_mem=64 or more (gpu_mem=128
+     or more on a CM4). The VideoCore cannot decode without it.
+  2. Copy PiStorm/Libs/berryvp.library to LIBS: and reboot. (A library
+     copied over without a reboot is not used until the next reboot.)
+  3. Start MintVID from the MintVID040 drawer and choose "PiStorm
+     (VideoCore)" or "PiStorm (VideoCore, window)".
 
-No patched Emu68 kernel or other drivers are needed: keep using the current
-PiStorm/Emu68 release. Tested on the PiStorm Classic with a Raspberry Pi 3A+
-and the PiStorm32 lite with a CM4, Emu68 1.0.7 and 1.1.
-
-  1. Copy PiStorm/Libs/berryvp.library to LIBS:
-  2. Make sure config.txt on the PiStorm's SD card has gpu_mem=64 or more
-     (gpu_mem=128 or more on a CM4). The VideoCore cannot decode without it.
-  3. Start MintVID from the MintVID040 drawer (mrberry is already in it) and
-     choose "PiStorm (VideoCore)" or "PiStorm (VideoCore, window)".
-
-PiStorm/ReadMe-PiStorm has the details and what to check if nothing plays.
+Raspberry Pi 4 / CM4 with videocodec.library (untested so far):
+  1. Use Emu68 1.1 or newer with the cma overlay, and install the
+     VideoCore stack from rondoval's emu68-driver-stack (vchiq.device,
+     videocodec.library and videocore.codec). Its VCInfo command checks
+     the setup.
+  2. For 1080p at 24 or 32 bits, set dtoverlay=videocore,mem=32 in
+     config.txt.
+  3. Start MintVID040 with a P96 display mode. When the library opens,
+     H.264 and MJPEG decode on the Pi; the "VideoCore decoding" checkbox
+     turns it off.
 
 WHAT IT PLAYS
 
@@ -355,6 +391,21 @@ else in the drawer (mrplay, iptvgui, ytgui, the GadTools -GT set, mr_decode,
 and mrberry in MintVID040) is a support binary loaded on demand. PiStorm users
 also copy PiStorm/Libs/berryvp.library to LIBS: (see PISTORM). Nothing in the
 release drawer is intended to be split up or copied out on its own.
+
+CREDITS
+
+  - Michael (MichiB210) - mrberry, berryvp.library and the BerryCore
+    modules, MintVID's PiStorm VideoCore player (MIT licence).
+  - Claude Schwarz and the PiStorm team - PiStorm hardware and platform
+    development.
+  - Michal Schulz - Emu68, the JIT 68k emulator the PiStorm runs on.
+  - rondoval - emu68-driver-stack and the Emu68 VideoCore library
+    (vchiq.device, videocodec.library).
+  - Mikael Kalms (Kalms) - highly optimised chunky-to-planar conversion
+    routines.
+  - Coachman (EAB) - testing on the PiStorm Classic / A600.
+  - The authors of the open-source decoders MintVID builds on; their
+    licences are in the LICENSES drawer.
 
 PROJECT / SOURCE
 
