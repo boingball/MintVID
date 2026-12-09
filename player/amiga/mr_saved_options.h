@@ -24,6 +24,7 @@
 #include <dos/dos.h>
 #include <exec/types.h>
 #include <proto/dos.h>
+#include <stddef.h>
 #include <string.h>
 
 #define MR_SAVED_OPTIONS_FILE "ENVARC:MintVID.settings"
@@ -57,13 +58,22 @@ static inline int mr_saved_options_load(mr_play_options *out)
         return 0;
     got = Read(file, &blob, (LONG)sizeof(blob));
     Close(file);
-    if (got != (LONG)sizeof(blob))
+    if (got < (LONG)offsetof(mr_saved_options_blob, options) ||
+        blob.magic != MR_SAVED_OPTIONS_MAGIC)
         return 0;
-    if (blob.magic != MR_SAVED_OPTIONS_MAGIC ||
-        blob.size != (ULONG)sizeof(mr_play_options))
-        return 0;
-    *out = blob.options;
-    return 1;
+    if (got == (LONG)sizeof(blob) &&
+        blob.size == (ULONG)sizeof(mr_play_options)) {
+        *out = blob.options;
+        return 1;
+    }
+    /* Saved before smoosh_style was added at the end: keep everything else. */
+    if (blob.size == (ULONG)offsetof(mr_play_options, smoosh_style) &&
+        got == (LONG)(offsetof(mr_saved_options_blob, options) + blob.size)) {
+        *out = blob.options;
+        out->smoosh_style = MR_SMOOSH_SMEAR;
+        return 1;
+    }
+    return 0;
 }
 
 /* Saves options as the new last-used controller settings - called on every

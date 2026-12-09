@@ -117,6 +117,7 @@ static inline int mr_master_options_apply(mr_play_options *options)
     options->mono_audio = master.mono_audio;
     options->audio_out = master.audio_out;
     options->throughput = master.throughput;
+    options->smoosh_style = master.smoosh_style;
     options->skip_trigger_ms = master.skip_trigger_ms;
     options->no_video = master.no_video;
     options->no_videocore = master.no_videocore;

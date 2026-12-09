@@ -223,7 +223,15 @@ typedef struct mr_play_options {
     int no_videocore;
     /* --audio-out=paula|ahi, --ahi-unit=N: see mr_audio_output. */
     mr_audio_output audio_out;
+    /* How Smoosh treats the pictures after one it dropped (also Adaptive's
+     * Smoosh level): MR_SMOOSH_SMEAR builds on the wrong picture until the
+     * next keyframe, MR_SMOOSH_CLEAN (--smoosh-clean) holds the last good
+     * one, MR_SMOOSH_DEBLOCK (--smoosh-deblock) keeps H.264 deblocking.
+     * Kept last: settings saved by older builds still load (mr_saved_options.h). */
+    int smoosh_style;
 } mr_play_options;
+
+enum { MR_SMOOSH_SMEAR, MR_SMOOSH_CLEAN, MR_SMOOSH_DEBLOCK };
 
 /* The display modes that play through an RTG window rather than a native
  * Amiga screen (no C2P, lace or 2x options apply). */

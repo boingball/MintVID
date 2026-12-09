@@ -55,7 +55,7 @@ enum {
     G_FILE = 1, G_BROWSE, G_MODE, G_C2P, G_H264, G_LACE, G_SCALE,
     G_AUDIO_RATE, G_FAST_BUFFER, G_NO_AUDIO, G_MONO_AUDIO, G_VIDEO_MODE,
     G_PLAY, G_PAUSE, G_STOP, G_FAST, G_IPTV, G_YOUTUBE, G_VOLUME, G_INFO,
-    G_PLAYLIST, G_SKIP_AFTER, G_AUDIO_OUT, G_VIDEOCORE, G_TWITCH
+    G_PLAYLIST, G_SKIP_AFTER, G_AUDIO_OUT, G_VIDEOCORE, G_TWITCH, G_SMOOSH
 };
 
 typedef struct gt_app {
@@ -65,7 +65,7 @@ typedef struct gt_app {
     struct Gadget *gadgets;
     struct Gadget *file, *mode, *c2p, *h264, *lace, *scale, *info;
     struct Gadget *audio_rate, *fast_buffer, *no_audio, *mono_audio;
-    struct Gadget *video_mode, *volume, *skip_after;
+    struct Gadget *video_mode, *volume, *skip_after, *smoosh;
     /* "VideoCore decoding": only when videocodec.library opens. */
     struct Gadget *videocore;
     /* Audio output cycle: only when ahi.device opens (NULL otherwise, and
@@ -130,6 +130,9 @@ static STRPTR h264_labels[] = {(STRPTR)"VQ: Auto", (STRPTR)"VQ: Quality",
  * the same GTCY_Active correction it already does for the c2p cycle. */
 static STRPTR scale_labels[] = {(STRPTR)"Scale: None", (STRPTR)"Scale: 2x",
                                (STRPTR)"Scale: Copper 2x", NULL};
+/* Rows match MR_SMOOSH_* (mr_play_options.h). */
+static STRPTR smoosh_labels[] = {(STRPTR)"Smoosh: Smear", (STRPTR)"Smoosh: Clean",
+                                 (STRPTR)"Smoosh: Deblock", NULL};
 static STRPTR audio_rate_labels[] = {(STRPTR)"Audio: Normal",
                                     (STRPTR)"Audio: Low", NULL};
 /* Fixed, like scale_labels above: 0=All Frames (throughput on, the default -
@@ -493,6 +496,11 @@ static void read_options(gt_app *app, mr_play_options *options)
                          : MR_FAST_BUFFER_AUTO;
     options->no_audio = gad_value(app, app->no_audio, GTCB_Checked) != 0;
     options->mono_audio = gad_value(app, app->mono_audio, GTCB_Checked) != 0;
+    {
+        ULONG row = gad_value(app, app->smoosh, GTCY_Active);
+        options->smoosh_style = row <= MR_SMOOSH_DEBLOCK ? (int)row
+                                                         : MR_SMOOSH_SMEAR;
+    }
     if (app->videocore)
         options->no_videocore =
             gad_value(app, app->videocore, GTCB_Checked) == 0;
@@ -1244,6 +1252,7 @@ static int build_window(gt_app *app)
     ULONG initial_c2p, initial_h264, initial_laced, initial_scale;
     ULONG initial_audio_rate, initial_fast_buffer, initial_no_audio;
     ULONG initial_mono_audio, initial_video_mode, initial_skip_after;
+    ULONG initial_smoosh;
     ULONG initial_audio_out;
 
     app->screen = LockPubScreen(NULL);
@@ -1388,6 +1397,9 @@ static int build_window(gt_app *app)
                         ? TRUE : FALSE;
     initial_video_mode = have_saved_options && !saved_options.throughput
                        ? 1 : 0;
+    initial_smoosh = have_saved_options &&
+                     saved_options.smoosh_style <= MR_SMOOSH_DEBLOCK
+                   ? (ULONG)saved_options.smoosh_style : 0;
     initial_skip_after = skip_after_row(have_saved_options
                                         ? saved_options.skip_trigger_ms
                                         : MR_SKIP_TRIGGER_DEFAULT_MS);
@@ -1481,6 +1493,12 @@ static int build_window(gt_app *app)
             200, 141, 26, 14, "VideoCore decoding", GTCB_Checked,
             !(have_saved_options && saved_options.no_videocore));
 
+    /* Right of VideoCore decoding (200..~370) on the bottom row: how Smoosh
+     * treats the pictures after one it dropped. "Smoosh: Deblock" is 15
+     * topaz characters plus the cycle glyph. */
+    app->smoosh = g = add_gadget(app, g, CYCLE_KIND, G_SMOOSH, 448, 140,
+        176, 16, "", GTCY_Labels, (ULONG)smoosh_labels);
+
     /* VLC-style lower strip: media buttons stay flush left, the volume
      * slider follows them, and IPTV/YouTube sit before Playlist in the
      * remaining space. */
@@ -1542,6 +1560,8 @@ static int build_window(gt_app *app)
                          GTCY_Active, initial_video_mode, TAG_DONE);
         GT_SetGadgetAttrs(app->skip_after, app->window, NULL,
                          GTCY_Active, initial_skip_after, TAG_DONE);
+        GT_SetGadgetAttrs(app->smoosh, app->window, NULL,
+                         GTCY_Active, initial_smoosh, TAG_DONE);
         if (app->audio_out)
             GT_SetGadgetAttrs(app->audio_out, app->window, NULL,
                              GTCY_Active, initial_audio_out, TAG_DONE);
@@ -1691,6 +1711,7 @@ int main(void)
                 case G_AUDIO_RATE: case G_FAST_BUFFER:
                 case G_NO_AUDIO: case G_MONO_AUDIO:
                 case G_SKIP_AFTER: case G_AUDIO_OUT: case G_VIDEOCORE:
+                case G_SMOOSH:
                     publish_options(&app); break;
                 default: break;
                 }
