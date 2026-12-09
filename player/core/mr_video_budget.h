@@ -11,7 +11,10 @@
  * keyframes only (Turbo+). It goes straight to Smoosh or keyframes when a
  * picture costs many frame periods, one step at a time under milder pressure,
  * and back up only after a calm spell. An upgrade that fails doubles the next
- * wait, so it does not oscillate. On a real 50 MHz 68060, YouTube 360p was
+ * wait, so it does not oscillate. From keyframes it goes back to Smoosh unless
+ * ordinary pictures cost many frame periods: at that level only keyframes are
+ * measured, and comparing their cost with the usual limit kept a 144p live
+ * stream showing keyframes for good after one stall a few minutes in. On a real 50 MHz 68060, YouTube 360p was
  * watchable with keyframes only and kept pausing with Smoosh, while Smoosh
  * suited 160p Twitch.
  */
@@ -99,9 +102,12 @@ static inline int mr_adaptive_update(mr_adaptive *a, const mr_video_budget *b,
     int level = a->level;
     unsigned long limit = a->level == MR_ADAPTIVE_QUALITY ? period_us * 3
                                                           : period_us * 2;
-    /* Nothing but keyframes is measured at the lowest level. */
-    unsigned long cost = level == MR_ADAPTIVE_KEYFRAMES ? b->key_us
-                                                        : b->picture_us;
+    /* Nothing but keyframes is measured at the lowest level, so the way back
+     * judges the ordinary pictures last measured: Smoosh drops them itself
+     * when the sound runs short, so it only has to be possible at all. */
+    int affordable = level == MR_ADAPTIVE_KEYFRAMES
+        ? b->picture_us <= period_us * MR_ADAPTIVE_KEYFRAME_PERIODS
+        : b->picture_us < period_us * 2 / 5;
     if (b->pictures && level < MR_ADAPTIVE_SMOOSH && b->picture_us > limit)
         level = b->picture_us > period_us * MR_ADAPTIVE_KEYFRAME_PERIODS
             ? MR_ADAPTIVE_KEYFRAMES : MR_ADAPTIVE_SMOOSH;
@@ -111,8 +117,7 @@ static inline int mr_adaptive_update(mr_adaptive *a, const mr_video_budget *b,
             now_us - a->changed_us >= (level == MR_ADAPTIVE_SMOOSH
                 ? MR_ADAPTIVE_SMOOSH_SETTLE_US : MR_ADAPTIVE_SETTLE_US))
             level++;
-    } else if (level > MR_ADAPTIVE_QUALITY &&
-               cost < period_us * 2 / 5 &&
+    } else if (level > MR_ADAPTIVE_QUALITY && affordable &&
                now_us - a->calm_from_us >= a->calm_needed_us)
         level--;
     if (level == a->level) return 0;

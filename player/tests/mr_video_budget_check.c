@@ -18,7 +18,8 @@ static int run(mr_adaptive *a, mr_video_budget *b, const unsigned long cost[5],
     uint64_t end = *now + seconds * 1000000ull;
     while (*now < end) {
         unsigned long us = cost[a->level];
-        mr_video_budget_note(b, 0, us);
+        /* With keyframes only, mrplay skips the other pictures unmeasured. */
+        mr_video_budget_note(b, a->level == MR_ADAPTIVE_KEYFRAMES, us);
         *now += us > 33333 ? us : 33333;
         changes += mr_adaptive_update(a, b, 33333, us > 33333, *now);
     }
@@ -85,6 +86,42 @@ int main(void)
     mr_adaptive_init(&a, now);
     changes = run(&a, &b, tempting, 300, &now);
     expect(changes <= 16, "failed upgrades back off");
+
+    /* A 144p live stream on Smoosh: ordinary pictures 20 ms, keyframes 60 ms.
+     * A stall pushes it to keyframes, where only keyframes are measured. It
+     * must come back once things are calm, not stay a slideshow. */
+    b = (mr_video_budget){0, 0, 0};
+    mr_adaptive_init(&a, now);
+    a.level = MR_ADAPTIVE_SMOOSH;
+    mr_video_budget_note(&b, 0, 20000);
+    mr_video_budget_note(&b, 1, 60000);
+    {
+        uint64_t end = now + 5000000;
+        for (; now < end; now += 33333)
+            mr_adaptive_update(&a, &b, 33333, 1, now);
+        expect(a.level == MR_ADAPTIVE_KEYFRAMES, "a stall gives way to keyframes");
+        end = now + 30000000;
+        for (; now < end && a.level == MR_ADAPTIVE_KEYFRAMES; now += 33333) {
+            mr_video_budget_note(&b, 1, 60000);
+            mr_adaptive_update(&a, &b, 33333, 0, now);
+        }
+        expect(a.level == MR_ADAPTIVE_SMOOSH, "and calm brings Smoosh back");
+    }
+    /* 360p on a 68060: ordinary pictures cost many frame periods, so
+     * keyframes stay (a slideshow with sound beat pausing in Smoosh). */
+    b = (mr_video_budget){0, 0, 0};
+    mr_adaptive_init(&a, now);
+    a.level = MR_ADAPTIVE_KEYFRAMES;
+    mr_video_budget_note(&b, 0, 450000);
+    mr_video_budget_note(&b, 1, 900000);
+    {
+        uint64_t end = now + 120000000;
+        changes = 0;
+        for (; now < end; now += 33333)
+            changes += mr_adaptive_update(&a, &b, 33333, 0, now);
+        expect(!changes && a.level == MR_ADAPTIVE_KEYFRAMES,
+               "a costly picture keeps keyframes");
+    }
 
     if (failures) return 1;
     puts("video budget checks passed");
