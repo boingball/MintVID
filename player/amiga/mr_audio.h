@@ -27,6 +27,7 @@ enum mr_audio_request_state {
 };
 typedef struct mr_audio_diagnostics {
     unsigned long hardware_starvations;
+    unsigned long silent_ms, longest_silent_ms; /* between buffers; Paula only */
     unsigned long minimum_buffered_ms;
     unsigned long minimum_active_ms;
     unsigned long longest_service_gap_ms;

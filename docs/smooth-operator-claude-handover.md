@@ -136,3 +136,16 @@ A second tick box, `--twitch-emotes`. Before playback `core/mr_emotes.c` asks Tw
 - The emulated 68060 managed about 36 pictures in 60 s: each needs its own HTTPS connection, because `mr_http.c` always sends `Connection: close`. Keeping one open would be the next improvement.
 - BTTV, FFZ and 7TV emotes are not supported. They are most of what very large channels use: xqc has 955 on 7TV in a 2.3 MB list, against 66 of its own. kim_justice had none there; brekk1e had 14 on BTTV and 35 on 7TV, beside 14 of their own.
 - Checked in the emulator: live through both windows, HAM8, 256 colours and 360p, cached and continued sets, Stop during the download. The pictures were checked with test messages in a throwaway build, since nobody used a subscriber emote at the right moment. The physical test is pending.
+
+## One HTTPS connection kept between fetches (9 December 2026)
+
+`mr_http.c` sent `Connection: close` and made a new HTTPS connection for every fetch. On Twitch that meant a TLS handshake for every 2 s segment: about half a second each on the emulated 68060, even when resumed, and 4.5 s for a full one on the real A1200 (an earlier log). Complete fetches by the HLS worker (`mr_http_fetch_text_direct()`) now ask for keep-alive and leave their connection for the next fetch to the same server. There is only ever one: it is closed before any other connection opens, as the AmiSSL rule here requires, and after 20 s idle. A kept connection with anything to read is closed unused. One the server ended just before the request is retried once on a new connection. `tests/check_http_keep.py` tries ten server behaviours over HTTP and HTTPS, including closing quietly, dying mid-answer and sending more than it announced, and fails a client that holds two connections.
+
+Emulated 68060, live 160p xqc, HAM8, 60 s runs taken in turns:
+
+| | Segments | Connections | Sound played in ~48 s | Silence | Longest gap |
+|---|---|---|---|---|---|
+| Closed each time | 31-32 | 32-34 | 42-45 s | 15.5 s | 2.7 s |
+| Kept | 39-42 | 14-16 | 49-54 s | 11.9 s | 2.0 s |
+
+With every fetch closing, the player fell behind the live stream. Both lose a lot of sound on this channel because the emulated CPU is saturated; Darren heard perfect sound on the real one. `--benchmark` now also prints `benchmark network:` and the silence between Paula buffers.

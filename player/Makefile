@@ -741,15 +741,21 @@ mr_http_resume_check: tests/mr_http_resume_check.c $(CORE) $(HEADERS) | check-li
 	$(CC) $(CFLAGS) -DMR_HTTP_HAVE_OPENSSL \
 	    -o $@ tests/mr_http_resume_check.c $(CORE) -lm -lssl -lcrypto
 
+mr_http_keep_check: tests/mr_http_keep_check.c $(CORE) $(HEADERS) | check-libavc
+	$(CC) $(CFLAGS) -DMR_HTTP_HAVE_OPENSSL \
+	    -o $@ tests/mr_http_keep_check.c $(CORE) -lm -lssl -lcrypto
+
 check-http-tls-cache:
 	python3 tests/check_http_tls_cache.py
 
-check-https: check-http-tls-cache mr_decode_ssl mr_http_resume_check
+check-https: check-http-tls-cache mr_decode_ssl mr_http_resume_check mr_http_keep_check
 	@test -d tests/assets/ref_mpeg2_ts \
 	    && test -d tests/assets/ref_h264_high \
 	    && test -d tests/assets/ref_mp42 \
 	    || sh tests/gen_assets.sh
 	sh tests/run_http_check.sh ./mr_decode_ssl https
+	python3 tests/check_http_keep.py ./mr_http_keep_check
+	python3 tests/check_http_keep.py ./mr_http_keep_check https
 
 # Re-runs the H.264/Cinepak/MPEG-4/MP42 conformance checks and the m68k leaf-
 # primitive/YUV checks built for a real m68k target (big-endian, 68030 strict-

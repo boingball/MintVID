@@ -195,6 +195,7 @@ typedef struct mr_http_timing {
     unsigned long fetches, fetch_ms, max_fetch_ms;
     unsigned long connects, dns_ms, dns_cached, tcp_ms, tcp_retries;
     unsigned long tls_handshakes, tls_ms, tls_resumed, tls13;
+    unsigned long kept;         /* fetches on the connection of the one before */
     unsigned long header_ms, body_ms;
 } mr_http_timing;
 void mr_http_timing_get(mr_http_timing *out);

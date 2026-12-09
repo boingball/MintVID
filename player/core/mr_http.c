@@ -316,7 +316,32 @@ typedef struct {
     size_t cache_len;
     size_t max_read;            /* highest byte the demuxer has asked for      */
     int interrupted;            /* cooperative service hook requested abort    */
+    int may_keep;               /* the server leaves this connection open      */
+    int reused;                 /* this connection served an earlier fetch     */
 } http_source;
+
+/* The connection of the last complete fetch, kept for the next one to the same
+ * server. A live stream fetches a segment every two seconds or so, and even a
+ * resumed TLS handshake took an emulated 68060 half a second each time.
+ *
+ * There is only one, and it is closed before any other is opened: two HTTPS
+ * connections at once are what the AmiSSL design here rules out. It belongs to
+ * the task that opened it, as everything in bsdsocket.library does. */
+#define HTTP_KEEP_SECONDS 20
+static struct {
+    int used, sock, tls;
+    char host[HTTP_HOST_MAX];
+    unsigned short port;
+    clock_t since;
+#if MR_HTTP_HAVE_TLS
+    SSL *ssl;
+#endif
+#if MR_HTTP_AMIGA
+    struct Task *task;
+#endif
+} g_kept;
+
+static void close_kept(void);
 
 static int copy_header_value(char *out, size_t cap, const char *value,
                              const char *name)
@@ -537,6 +562,7 @@ int mr_http_resolve_url(const char *base_url, const char *rel,
  * on a normal exit. */
 static void http_platform_shutdown(void)
 {
+    close_kept();
 #if MR_HTTP_HAVE_TLS
     clear_tls_sessions();
     if (g_tls_inited) {
@@ -834,6 +860,127 @@ static unsigned char cached_tls_sessions(void)
 }
 #endif
 
+#if MR_HTTP_HAVE_TLS
+static void free_ssl(SSL *ssl)
+{
+    BIO *rbio, *wbio;
+    SSL_set_shutdown(ssl, SSL_SENT_SHUTDOWN);
+    rbio = SSL_get_rbio(ssl);
+    wbio = SSL_get_wbio(ssl);
+    if (rbio) BIO_set_close(rbio, BIO_NOCLOSE);
+    if (wbio && wbio != rbio) BIO_set_close(wbio, BIO_NOCLOSE);
+    SSL_free(ssl);
+}
+#endif
+
+static int kept_is_ours(void)
+{
+#if MR_HTTP_AMIGA
+    return g_kept.used && g_kept.task == FindTask(NULL);
+#else
+    return g_kept.used;
+#endif
+}
+
+static void close_kept(void)
+{
+    if (!kept_is_ours()) return;
+#if MR_HTTP_HAVE_TLS
+    if (g_kept.ssl) free_ssl(g_kept.ssl);
+    g_kept.ssl = NULL;
+#endif
+#if MR_HTTP_AMIGA
+    CloseSocket(g_kept.sock);
+#else
+    close(g_kept.sock);
+#endif
+    g_kept.used = 0;
+}
+
+/* After a complete response: leave the connection for the next fetch. Its TLS
+ * session is remembered now, so that closing it later needs nothing more. */
+static void keep_connection(http_source *h)
+{
+    const char *host = h->parsed_url.host;
+    if (g_kept.used || !h->may_keep || !h->socket_ready || h->interrupted ||
+        h->prefetch_pos != h->prefetch_len ||
+        (h->chunked ? !h->chunk_done
+                    : !h->response_left_known || h->response_left))
+        return;
+#if MR_HTTP_HAVE_TLS
+    if (h->using_tls) {
+        mr_http_conn_trace *t = conn_trace_slot(h->trace_seq);
+        int stored;
+        if (SSL_pending(h->ssl) > 0) return;
+        stored = remember_tls_session(h);
+        if (t && t->close == MR_HTTP_CLOSE_OPEN) {
+            t->close = (unsigned char)stored;
+            t->cached = cached_tls_sessions();
+        }
+    }
+    g_kept.ssl = h->ssl;
+    h->ssl = NULL;
+    h->trace_seq = 0;
+#endif
+#if MR_HTTP_AMIGA
+    g_kept.task = FindTask(NULL);
+#endif
+    g_kept.sock = h->sock;
+    g_kept.tls = h->using_tls;
+    g_kept.port = h->parsed_url.port;
+    strcpy(g_kept.host, host);
+    g_kept.since = clock();
+    g_kept.used = 1;
+    h->sock = -1;
+    h->socket_ready = 0;
+    h->using_tls = 0;
+}
+
+/* Gives h the kept connection if it leads to url and still looks open, and
+ * closes it otherwise. Anything to read on an idle connection can only be its
+ * end. One the server closes just now fails at the first read instead, and
+ * begin_response() then connects afresh. */
+static int take_kept(http_source *h, const http_url *url)
+{
+    fd_set rf;
+    struct timeval tv;
+    int ready;
+    h->reused = 0;
+    if (!kept_is_ours()) return 0;
+    if (!h->bounded_fetch || url->port != g_kept.port ||
+        url->tls != g_kept.tls || strcmp(url->host, g_kept.host) ||
+        http_ms_since(g_kept.since) > HTTP_KEEP_SECONDS * 1000UL) {
+        close_kept();
+        return 0;
+    }
+    FD_ZERO(&rf);
+    FD_SET(g_kept.sock, &rf);
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+#if MR_HTTP_AMIGA
+    ready = WaitSelect(g_kept.sock + 1, &rf, NULL, NULL, &tv, NULL);
+#else
+    ready = select(g_kept.sock + 1, &rf, NULL, NULL, &tv);
+#endif
+    if (ready) {
+        close_kept();
+        return 0;
+    }
+    h->sock = g_kept.sock;
+    h->socket_ready = 1;
+    h->using_tls = g_kept.tls;
+#if MR_HTTP_HAVE_TLS
+    h->ssl = g_kept.ssl;
+    g_kept.ssl = NULL;
+    strcpy(h->tls_host, g_kept.host);
+    h->tls_port = g_kept.port;
+#endif
+    g_kept.used = 0;
+    h->reused = 1;
+    g_http_timing.kept++;
+    return 1;
+}
+
 static void close_connection(http_source *h, int healthy)
 {
 #if MR_HTTP_HAVE_TLS
@@ -856,13 +1003,7 @@ static void close_connection(http_source *h, int healthy)
         } else
 #endif
         {
-            BIO *rbio, *wbio;
-            SSL_set_shutdown(h->ssl, SSL_SENT_SHUTDOWN);
-            rbio = SSL_get_rbio(h->ssl);
-            wbio = SSL_get_wbio(h->ssl);
-            if (rbio) BIO_set_close(rbio, BIO_NOCLOSE);
-            if (wbio && wbio != rbio) BIO_set_close(wbio, BIO_NOCLOSE);
-            SSL_free(h->ssl);
+            free_ssl(h->ssl);
             h->ssl = NULL;
         }
     }
@@ -1056,6 +1197,7 @@ static int connect_socket(http_source *h, const http_url *url)
     unsigned char addr[4];
     int from_cache = 0;
     clock_t phase = clock();
+    if (take_kept(h, url)) return 1;
     g_http_timing.connects++;
     if (g_dns_valid && !strcmp(g_dns_host, url->host) &&
         http_ms_since(g_dns_time) < HTTP_DNS_CACHE_SECONDS * 1000UL) {
@@ -1603,6 +1745,7 @@ static int begin_response(http_source *h, size_t offset)
         char host_header[HTTP_HOST_MAX + 16];
         char range_header[64];
         char content_length[64], content_range[128], transfer[64];
+        char connection[64];
         size_t header_len, response_len = 0, content_length_value = 0;
         size_t range_start = 0, range_last = 0, total = 0;
         int status, n, default_port, have_content_length, chunked;
@@ -1645,9 +1788,10 @@ static int begin_response(http_source *h, size_t offset)
                      "Accept: */*\r\n"
                      "Accept-Encoding: identity\r\n"
                      "%s"
-                     "Connection: close\r\n"
+                     "Connection: %s\r\n"
                      "\r\n",
-                     url->path, host_header, option_headers, range_header);
+                     url->path, host_header, option_headers, range_header,
+                     h->bounded_fetch ? "keep-alive" : "close");
         if (n <= 0 || (size_t)n >= sizeof h->request) {
             mr_source_set_error("HTTP request is too large");
             close_connection(h, 1);
@@ -1655,9 +1799,19 @@ static int begin_response(http_source *h, size_t offset)
         }
         if (!net_write_all(h, h->request, (size_t)n) ||
             !read_headers(h, &header_len)) {
+            int again = h->reused && !h->interrupted;
             close_connection(h, 0);
-            return 0;
+            if (!again) return 0;
+            /* The server had ended the kept connection. Nothing is kept now,
+             * so this pass opens a new one. */
+            redirects--;
+            continue;
         }
+        h->may_keep = h->bounded_fetch &&
+            !ascii_ncasecmp((const char *)h->header, "HTTP/1.1", 8) &&
+            !(header_value(h->header, header_len, "Connection", connection,
+                           sizeof connection) &&
+              contains_nocase(connection, "close"));
         status = response_status(h->header, header_len);
         if (status == 301 || status == 302 || status == 303 ||
             status == 307 || status == 308) {
@@ -2451,6 +2605,7 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
         if (all > g_http_timing.max_fetch_ms) g_http_timing.max_fetch_ms = all;
     }
 done:
+    if (ok) keep_connection(h);
     platform_close(h);
     mr_free(h);
     mr_free(buf);

@@ -6279,6 +6279,16 @@ drain_decoded_output:
                    (unsigned long)(benchmark_first_pts_us / 1000),
                    (unsigned long)(benchmark_last_pts_us / 1000),
                    benchmark_timed_pictures);
+        {
+            mr_http_timing ht;
+            mr_http_timing_get(&ht);
+            if (ht.connects)
+                printf("benchmark network: fetches=%lu total=%lu ms max=%lu ms "
+                       "connects=%lu kept=%lu tcp=%lu ms tls=%lu ms/%lu "
+                       "headers=%lu ms body=%lu ms\n", ht.fetches, ht.fetch_ms,
+                       ht.max_fetch_ms, ht.connects, ht.kept, ht.tcp_ms,
+                       ht.tls_ms, ht.tls_handshakes, ht.header_ms, ht.body_ms);
+        }
         if (chat_draws)
             printf("benchmark chat: draws=%lu total=%lu ms\n", chat_draws,
                    (unsigned long)(chat_draw_us / 1000));
@@ -6290,8 +6300,9 @@ drain_decoded_output:
             printf("benchmark startup: first-picture=%lu ms\n",
                    (unsigned long)(benchmark_first_picture_us / 1000));
         if (audio)
-            printf("benchmark audio: hardware-starvations=%lu fifo-dropped-samples=%lu\n",
-                   audio_diag.hardware_starvations, audio_diag.fifo_dropped_samples);
+            printf("benchmark audio: hardware-starvations=%lu fifo-dropped-samples=%lu silent=%lu ms longest=%lu ms\n",
+                   audio_diag.hardware_starvations, audio_diag.fifo_dropped_samples,
+                   audio_diag.silent_ms, audio_diag.longest_silent_ms);
         if (benchmark_pcm_sink_us)
             printf("benchmark PCM sink: total=%lu ms frames=%lu played=%lu ms\n",
                    (unsigned long)(benchmark_pcm_sink_us / 1000),

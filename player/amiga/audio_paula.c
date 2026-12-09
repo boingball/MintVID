@@ -107,6 +107,7 @@ typedef struct paula_audio {
     clock_t         last_service;
     clock_t         longest_service_gap;
     unsigned long   hardware_starvations;
+    uint64_t        silent_us, longest_silent_us;
     unsigned long   minimum_buffered_ms;
     unsigned long   minimum_active_ms;
     int             had_buffered_audio;
@@ -496,6 +497,11 @@ static void audio_pump(paula_audio *a)
                 a->nsub[i] = n;
                 a->request[i].sequence = a->next_sequence++;
                 a->request[i].submitted_samples = (unsigned)n;
+                if (a->timeline_end_us && now > a->timeline_end_us) {
+                    uint64_t gap = now - a->timeline_end_us;
+                    a->silent_us += gap;
+                    if (gap > a->longest_silent_us) a->longest_silent_us = gap;
+                }
                 a->request[i].scheduled_start_us = now > a->timeline_end_us
                                                    ? now : a->timeline_end_us;
                 a->request[i].scheduled_end_us =
@@ -747,6 +753,8 @@ static void paula_diagnostics(mr_audio *base, mr_audio_diagnostics *diag)
     Forbid();
     now = audio_now_us();
     diag->hardware_starvations = a->hardware_starvations;
+    diag->silent_ms = (unsigned long)(a->silent_us / 1000);
+    diag->longest_silent_ms = (unsigned long)(a->longest_silent_us / 1000);
     diag->minimum_buffered_ms = a->minimum_buffered_ms == ULONG_MAX
                               ? 0 : a->minimum_buffered_ms;
     diag->minimum_active_ms = a->minimum_active_ms == ULONG_MAX
