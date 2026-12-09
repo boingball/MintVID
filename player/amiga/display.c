@@ -565,9 +565,16 @@ int display_chat_size(amiga_display *d, int *cols, int *rows)
 }
 
 void display_show_chat(amiga_display *d, const struct mr_chat_row *rows,
-                       int count)
+                       int count, const struct mr_emotes *emotes)
 {
-    if (d && d->be->show_chat) d->be->show_chat(d->h, rows, count);
+    if (d && d->be->show_chat) d->be->show_chat(d->h, rows, count, emotes);
+}
+
+/* 16 pixels, or 32 where a pixel is half as wide. */
+int display_chat_emote_cols(amiga_display *d)
+{
+    int cols = 0, rows;
+    return display_chat_size(d, &cols, &rows) && cols > 40 ? 4 : 2;
 }
 
 int display_video_height(int height)

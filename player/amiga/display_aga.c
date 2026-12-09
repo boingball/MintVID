@@ -128,6 +128,7 @@
 #include "mr_akiko.h"
 #include "../core/mr_dither.h"
 #include "../core/mr_twitch_chat.h"
+#include "../core/mr_emotes.h"
 #include "../core/mr_ham.h"
 #include "../core/mr_scale.h"
 #include "../core/mr_c2p.h"
@@ -241,7 +242,14 @@ typedef struct {
     struct TextFont *chat_font;     /* NULL: no room for chat, or not asked  */
     int             chat_y, chat_cols, chat_rows;
     LONG            chat_black, chat_white, chat_pens[CHAT_PENS];
+    /* What each 8-pixel line shows: a row, or the top of the tall row whose
+     * text is on the next line. */
     mr_chat_row     chat_shown[MR_CHAT_ROWS_MAX];
+    UBYTE           chat_top[MR_CHAT_ROWS_MAX];
+    UBYTE          *emote_pens;     /* 16 rows of 16 or 32 for each emote    */
+    UBYTE          *emote_ready;
+    int             emote_count;
+    struct BitMap  *emote_bm;       /* scratch line for WritePixelArray8()   */
     struct RastPort temprp;      /* only used on the WritePixelArray8 path  */
     struct BitMap  *tempbm;
     unsigned char  *enc;         /* 1x encode buffer (scale==2 only)        */
@@ -1511,33 +1519,118 @@ static int aga_chat_size(void *handle, int *cols, int *rows)
     return 1;
 }
 
+static void free_emotes(aga_state *s)
+{
+    if (s->emote_bm) FreeBitMap(s->emote_bm);
+    free(s->emote_pens);
+    free(s->emote_ready);
+    s->emote_bm = NULL;
+    s->emote_pens = s->emote_ready = NULL;
+    s->emote_count = 0;
+}
+
+/* The screen's bytes for an emote, worked out when it is first used. HAM can
+ * start from black: a space or the border is always left of an emote. */
+static const UBYTE *emote_pixels(aga_state *s, const mr_emotes *set, int index,
+                                 int width)
+{
+    UBYTE *pens;
+    if (set->count != s->emote_count) {
+        free_emotes(s);
+        s->emote_pens = malloc((size_t)set->count * width * MR_EMOTE_SIZE);
+        s->emote_ready = calloc((size_t)set->count, 1);
+        s->emote_bm = AllocBitMap((ULONG)width, 1, (ULONG)s->depth, 0, NULL);
+        s->emote_count = set->count;
+    }
+    if (!s->emote_pens || !s->emote_ready || !s->emote_bm) return NULL;
+    pens = s->emote_pens + (size_t)index * width * MR_EMOTE_SIZE;
+    if (!s->emote_ready[index]) {
+        const mr_emote *e = &set->e[index];
+        UBYTE rgb[MR_EMOTE_SIZE * 2 * 3];
+        int x, y, step = width / MR_EMOTE_SIZE;
+        for (y = 0; y < MR_EMOTE_SIZE; y++, pens += width) {
+            for (x = 0; x < width; x++)
+                memcpy(rgb + x * 3,
+                       e->rgb + (y * MR_EMOTE_SIZE + x / step) * 3, 3);
+            if (s->ham)
+                mr_ham_encode(rgb, width, 1, width * 3, pens, width, s->ham);
+            else if (s->ehb)
+                mr_dither_rgb_ehb(rgb, width, 1, width * 3, pens, width, y);
+            else
+                mr_dither_rgb_indexed(rgb, width, 1, width * 3, pens, width,
+                                      y, s->depth);
+        }
+        pens -= width * MR_EMOTE_SIZE;
+        s->emote_ready[index] = 1;
+    }
+    return pens;
+}
+
+static void draw_chat_line(aga_state *s, int line, const char *text, int cols,
+                           int name_len)
+{
+    struct RastPort *rp = s->win->RPort;
+    unsigned hash = 0;
+    int k;
+    for (k = 0; k < name_len; k++) hash = hash * 31u + (UBYTE)text[k];
+    Move(rp, 0, s->chat_y + line * CHAT_FONT_HEIGHT +
+                s->chat_font->tf_Baseline);
+    SetABPenDrMd(rp, s->chat_pens[hash % CHAT_PENS], s->chat_black, JAM2);
+    if (name_len) Text(rp, (CONST_STRPTR)text, name_len);
+    SetAPen(rp, s->chat_white);
+    if (cols > name_len)
+        Text(rp, (CONST_STRPTR)text + name_len, cols - name_len);
+}
+
 /* Rows grow upwards from the bottom. One that has not changed is left alone. */
-static void aga_show_chat(void *handle, const mr_chat_row *rows, int count)
+static void aga_show_chat(void *handle, const mr_chat_row *rows, int count,
+                          const mr_emotes *emotes)
 {
     aga_state *s = handle;
-    struct RastPort *rp = s->win->RPort;
+    struct RastPort *rp = s->win->RPort, temp;
     struct TextFont *old = rp->Font;
-    int i, cols, all;
+    char blank[MR_CHAT_COLS_MAX];
+    int line, cols, all;
     if (!aga_chat_size(s, &cols, &all)) return;
-    if (count > all) count = all;
+    memset(blank, ' ', sizeof blank);
     SetFont(rp, s->chat_font);
-    SetDrMd(rp, JAM2);
-    for (i = 0; i < count; i++) {
-        const mr_chat_row *row = &rows[i];
-        int at = all - count + i, n = row->name_len;
-        unsigned hash = 0;
-        int k;
-        if (n == s->chat_shown[at].name_len &&
-            !strcmp(row->text, s->chat_shown[at].text)) continue;
-        s->chat_shown[at] = *row;
-        for (k = 0; k < n; k++) hash = hash * 31u + (UBYTE)row->text[k];
-        Move(rp, 0, s->chat_y + at * CHAT_FONT_HEIGHT +
-                    s->chat_font->tf_Baseline);
-        SetABPenDrMd(rp, s->chat_pens[hash % CHAT_PENS], s->chat_black, JAM2);
-        if (n) Text(rp, (CONST_STRPTR)row->text, n);
-        SetAPen(rp, s->chat_white);
-        if (cols > n) Text(rp, (CONST_STRPTR)row->text + n, cols - n);
+    for (line = all - 1; count > 0 && line >= 0; line--) {
+        const mr_chat_row *row = &rows[--count];
+        int tall = row->emotes > 0, k;
+        int width = cols > 40 ? MR_EMOTE_SIZE * 2 : MR_EMOTE_SIZE;
+        if (tall && !line) break;
+        if (s->chat_top[line] || (tall && !s->chat_top[line - 1]) ||
+            memcmp(row, &s->chat_shown[line], sizeof *row)) {
+            s->chat_shown[line] = *row;
+            s->chat_top[line] = 0;
+            draw_chat_line(s, line, row->text, cols, row->name_len);
+            if (tall) {
+                draw_chat_line(s, line - 1, blank, cols, 0);
+                memset(&s->chat_shown[line - 1], 0, sizeof *row);
+                s->chat_top[line - 1] = 1;
+            }
+            for (k = 0; emotes && k < row->emotes; k++) {
+                const UBYTE *pens = row->emote[k].index < emotes->count
+                    ? emote_pixels(s, emotes, row->emote[k].index, width)
+                    : NULL;
+                int x = row->emote[k].col * CHAT_FONT_WIDTH;
+                int y = s->chat_y + (line - 1) * CHAT_FONT_HEIGHT;
+                if (!pens) continue;
+                InitRastPort(&temp);
+                temp.BitMap = s->emote_bm;
+                WritePixelArray8(rp, x, y, x + width - 1,
+                                 y + MR_EMOTE_SIZE - 1, (UBYTE *)pens, &temp);
+            }
+        }
+        if (tall) line--;
     }
+    /* Tall rows can leave fewer lines in use than before. */
+    for (; line >= 0; line--)
+        if (s->chat_top[line] || s->chat_shown[line].text[0]) {
+            draw_chat_line(s, line, blank, cols, 0);
+            memset(&s->chat_shown[line], 0, sizeof s->chat_shown[line]);
+            s->chat_top[line] = 0;
+        }
     if (old) SetFont(rp, old);
     WaitBlit();
 }
@@ -1552,6 +1645,7 @@ static void aga_close(void *handle)
 
     mr_yuv_planar_queue_disable();
     if (s->chat_font) CloseFont(s->chat_font);
+    free_emotes(s);
 
     /* A real-hardware run hit a Guru 81000005 (CPU Zero Divide) here, on
      * exit, specifically with copper_vdouble active - i.e. exactly the

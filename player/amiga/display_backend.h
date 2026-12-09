@@ -117,7 +117,7 @@ typedef struct {
     /* Optional: text rows beside the picture (display_set_chat()). */
     int   (*chat_size)(void *handle, int *cols, int *rows);
     void  (*show_chat)(void *handle, const struct mr_chat_row *rows,
-                       int count);
+                       int count, const struct mr_emotes *emotes);
 } display_backend;
 
 extern const display_backend backend_cgx;

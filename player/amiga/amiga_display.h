@@ -174,10 +174,14 @@ void display_show_subtitle(amiga_display *d, const char *text);
  * full-screen picture that leaves enough rows free then goes to the top.
  * display_chat_size() gives the room in characters, 0 when there is none. */
 struct mr_chat_row;
+struct mr_emotes;
 void display_set_chat(int on);
 int display_chat_size(amiga_display *d, int *cols, int *rows);
+/* emotes: the pictures the rows name; NULL without any. */
 void display_show_chat(amiga_display *d, const struct mr_chat_row *rows,
-                       int count);
+                       int count, const struct mr_emotes *emotes);
+/* How many chat columns an emote takes on this screen. */
+int display_chat_emote_cols(amiga_display *d);
 /* RTG private screens normally try 16-bit modes first, for the least memory
  * traffic when the 68k writes every pixel. With this set they try 32-bit,
  * then 24-bit, then 16-bit: for a decoder that converts on other hardware,

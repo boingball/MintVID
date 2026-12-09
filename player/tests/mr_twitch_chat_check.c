@@ -115,26 +115,60 @@ static void add(mr_chat_log *log, const char *name, const char *text)
     mr_chat_log_add(log, &m);
 }
 
+/* Kappa and x are the emotes here. */
+static int find(const void *set, const char *word, size_t n)
+{
+    (void)set;
+    return n == 5 && !memcmp(word, "Kappa", 5) ? 7 :
+           n == 1 && word[0] == 'x' ? 3 : -1;
+}
+
+static void check_emotes(void)
+{
+    static mr_chat_log log;
+    static const mr_chat_emotes emotes = { find, NULL, 2 };
+    mr_chat_row rows[MR_CHAT_ROWS_MAX];
+    int n;
+    add(&log, "ann", "well Kappa done Kappas");
+    n = mr_chat_layout(&log, 40, 5, &emotes, rows);
+    expect(n == 1 && rows[0].emotes == 1 && rows[0].emote[0].index == 7 &&
+           rows[0].emote[0].col == 10 &&
+           !strncmp(rows[0].text, "ann: well    done Kappas ", 25),
+           "a gap for the emote, whole words only");
+    add(&log, "bob", "plain");
+    n = mr_chat_layout(&log, 40, 3, &emotes, rows);
+    expect(n == 2 && rows[0].emotes && !rows[1].emotes, "two and one high");
+    n = mr_chat_layout(&log, 40, 2, &emotes, rows);
+    expect(n == 1 && !strncmp(rows[0].text, "bob: plain", 10),
+           "a tall row does not fit in one");
+    add(&log, "cat", "x x x x x x x x x x x x x x x x x x x x x x x x x");
+    n = mr_chat_layout(&log, 80, 9, &emotes, rows);
+    expect(n >= 3 && rows[n - 1].emotes == 1 &&
+           rows[n - 2].emotes == MR_CHAT_ROW_EMOTES &&
+           rows[n - 3].emotes == MR_CHAT_ROW_EMOTES, "as many as a row holds");
+}
+
 static void check_layout(void)
 {
     static mr_chat_log log;
     mr_chat_row rows[MR_CHAT_ROWS_MAX];
     char text[MR_CHAT_TEXT_MAX];
-    int n, i, cols, count;
+    int n, i, cols, count, high;
+    mr_chat_emotes emotes = { find, NULL, 2 };
 
-    expect(mr_chat_layout(&log, 40, 5, rows) == 0, "empty log");
+    expect(mr_chat_layout(&log, 40, 5, NULL, rows) == 0, "empty log");
     add(&log, "ann", "short");
     add(&log, "bob", "a message that is longer than one row of forty");
-    n = mr_chat_layout(&log, 40, 5, rows);
+    n = mr_chat_layout(&log, 40, 5, NULL, rows);
     expect(n == 3 && !strncmp(rows[0].text, "ann: short ", 11) &&
            rows[0].name_len == 4 && strlen(rows[0].text) == 40, "first row");
     expect(!strncmp(rows[1].text, "bob: a message that is longer than one ",
                     39) &&
            !strncmp(rows[2].text, " row of forty ", 14) &&
            rows[2].name_len == 0, "wrapped at a word, then indented");
-    n = mr_chat_layout(&log, 40, 2, rows);
+    n = mr_chat_layout(&log, 40, 2, NULL, rows);
     expect(n == 2 && !strncmp(rows[0].text, "bob: ", 5), "newest messages win");
-    n = mr_chat_layout(&log, 40, 1, rows);
+    n = mr_chat_layout(&log, 40, 1, NULL, rows);
     expect(n == 1 && !strncmp(rows[0].text, "bob: ", 5), "too long is cut");
 
     /* Any shape stays inside its rows. */
@@ -147,11 +181,23 @@ static void check_layout(void)
         add(&log, i % 7 ? "abcdefghijklmnopqrstuvwxy" : "", text);
         cols = 20 + rand() % 61;
         count = 1 + rand() % MR_CHAT_ROWS_MAX;
-        n = mr_chat_layout(&log, cols, count, rows);
-        if (n < 1 || n > count) { expect(0, "row count"); break; }
-        for (k = 0; k < n; k++)
+        emotes.cols = 2 + 2 * (i & 1);
+        n = mr_chat_layout(&log, cols, count, i % 3 ? &emotes : NULL, rows);
+        for (k = 0, high = 0; k < n; k++) {
+            int e;
+            high += rows[k].emotes ? 2 : 1;
+            for (e = 0; e < rows[k].emotes; e++)
+                if (rows[k].emote[e].col + emotes.cols > cols) {
+                    expect(0, "emote outside the row");
+                    return;
+                }
             if ((int)strlen(rows[k].text) != cols ||
                 rows[k].name_len > cols) { expect(0, "row width"); return; }
+        }
+        if ((n < 1 && count > 1) || high > count) {
+            expect(0, "height");
+            return;
+        }
     }
 }
 
@@ -173,13 +219,14 @@ int main(int argc, char **argv)
                     MR_CHAT_MESSAGE)
                     mr_chat_log_add(&log, &m);
         }
-        used = mr_chat_layout(&log, 40, 11, rows);
+        used = mr_chat_layout(&log, 40, 11, NULL, rows);
         for (i = 0; i < used; i++) printf("|%s|\n", rows[i].text);
         return 0;
     }
     check_parse();
     check_reader();
     check_layout();
+    check_emotes();
     if (!failures) printf("Twitch chat checks passed\n");
     return failures != 0;
 }

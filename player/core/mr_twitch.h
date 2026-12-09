@@ -40,6 +40,11 @@ int mr_twitch_http_options_init(struct mr_http_options *out,
                                  const struct mr_http_options *base);
 
 /* Resolve a channel URL to its live HLS playlist URL. */
+/* Posts a query to Twitch's GraphQL address, as its web player does. The reply
+ * is for mr_free(). */
+int mr_twitch_query(const char *json, const struct mr_http_options *options,
+                    char **reply, size_t *reply_len, size_t max_size);
+
 int mr_twitch_resolve(const char *url, const struct mr_http_options *options,
                       char *out, size_t out_size);
 

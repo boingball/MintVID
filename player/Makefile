@@ -464,6 +464,10 @@ mr_iptv_check: tests/mr_iptv_check.c iptv/mr_iptv.c iptv/mr_iptv_json.c \
 	    iptv/mr_iptv_json.c iptv/mr_iptv_m3u.c iptv/mr_iptv_streaming.c \
 	    core/mr_play_options.c
 
+# Needs the MintAMP submodule, for its LodePNG.
+mr_emotes_check: tests/mr_emotes_check.c core/mr_emotes.c core/mr_emotes.h core/mr_lodepng.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -o $@ tests/mr_emotes_check.c core/mr_emotes.c core/mr_lodepng.c
+
 mr_twitch_chat_check: tests/mr_twitch_chat_check.c core/mr_twitch_chat.c core/mr_twitch_chat.h
 	$(CC) $(CFLAGS) -o $@ tests/mr_twitch_chat_check.c core/mr_twitch_chat.c
 
@@ -680,7 +684,7 @@ check: check-amissl-lifecycle check-hls-worker-lifecycle mr_decode mr_codec_regi
 	@echo "[H.263+ unrestricted motion vectors]"
 	./mr_decode tests/assets/test_h263p_umv.avi --check tests/assets/ref_h263p_umv
 
-check-audio: mr_audio_check mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr_mp2_check mr_mp2_synth_check mr_mp2_synth16_check mr_mp2_idct_check mr_mpeg1_decim_check mr_mpeg1_decim_synth_check
+check-audio: mr_emotes_check mr_audio_check mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr_mp2_check mr_mp2_synth_check mr_mp2_synth16_check mr_mp2_idct_check mr_mpeg1_decim_check mr_mpeg1_decim_synth_check
 	@test -f tests/assets/test_mp3.avi -a -f tests/assets/test_aac.mp4 \
 	    -a -f tests/assets/test_mp3_stereo.avi \
 	    -a -f tests/assets/test_mpeg1_mp2.mpg \
@@ -693,6 +697,7 @@ check-audio: mr_audio_check mr_ac3_check mr_aac_decim_check mr_aac_mono_check mr
 	    -a -f tests/assets/test_h264_latm.ts \
 	    -a -f tests/assets/test_h264_ac3.mkv \
 	    -a -f tests/assets/test_h264_ac3.ts || sh tests/gen_assets.sh
+	./mr_emotes_check
 	./mr_audio_check tests/assets/test_mp3.avi mp3
 	./mr_audio_check tests/assets/test_aac.mp4 aac
 	./mr_audio_check tests/assets/test_h264_aac.ts aac

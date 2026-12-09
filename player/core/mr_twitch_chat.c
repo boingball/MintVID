@@ -133,59 +133,94 @@ void mr_chat_log_add(mr_chat_log *log, const mr_chat_message *msg)
     log->total++;
 }
 
-/* Wraps one message, at words where it can, and returns its rows. With out it
- * writes them, at most `most`. */
-static int wrap(const mr_chat_message *m, int cols, int most, mr_chat_row *out)
+/* Wraps one message at its words; only a word longer than half a row is cut.
+ * Writes at most `most` rows to out and returns their number; *height is what
+ * they take, a row with emotes counting twice. */
+static int wrap(const mr_chat_message *m, int cols, int most,
+                const mr_chat_emotes *emotes, mr_chat_row *out, int *height)
 {
-    char full[MR_CHAT_NAME_MAX + 2 + MR_CHAT_TEXT_MAX];
-    size_t at = put(full, sizeof full, 0, m->name);
-    const char *p = full;
-    int rows = 0, name_len;
-    if (at) at = put(full, sizeof full, at, ": ");
-    name_len = at ? (int)at - 1 : 0;
-    put(full, sizeof full, at, m->text);
-    while (*p && (!out || rows < most)) {
-        int indent = rows ? 1 : 0, room = cols - indent, n = 0, cut;
-        while (p[n] && n < room) n++;
-        cut = n;
-        if (p[n] && p[n] != ' ') {
-            while (cut > room / 2 && p[cut - 1] != ' ') cut--;
-            if (cut <= room / 2) cut = n;
+    const char *p = m->text;
+    mr_chat_row *r = NULL;
+    int rows = 0, at = 0, first = 1;
+
+    *height = 0;
+    while (first || *p) {
+        char name[MR_CHAT_NAME_MAX + 1];
+        const char *word = p;
+        int n = 0, need, index = -1;
+        if (first && m->name[0]) {
+            n = (int)put(name, sizeof name, 0, m->name);
+            n = (int)put(name, sizeof name, (size_t)n, ":");
+            word = name;
+            need = n;
+        } else {
+            while (p[n] && p[n] != ' ') n++;
+            if (emotes && emotes->find)
+                index = emotes->find(emotes->set, p, (size_t)n);
+            need = index >= 0 ? emotes->cols : n;
         }
-        if (out) {
-            mr_chat_row *r = &out[rows];
+        /* A new row: at the start, when the word does not fit, and after the
+         * last emote a row can hold. */
+        if (!r || (at + 1 + need > cols && (need <= cols / 2 ||
+                                            at + 8 > cols)) ||
+            (index >= 0 && r->emotes == MR_CHAT_ROW_EMOTES)) {
+            if (rows == most) break;
+            r = &out[rows++];
+            memset(r, 0, sizeof *r);
             memset(r->text, ' ', (size_t)cols);
-            r->text[cols] = 0;
-            memcpy(r->text + indent, p, (size_t)cut);
-            r->name_len = rows ? 0 : name_len < cols ? name_len : cols;
+            ++*height;
+            at = first ? 0 : 1;                         /* indent the rest */
+        } else if (at)
+            at++;
+        if (index >= 0) {
+            if (!r->emotes) ++*height;
+            r->emote[r->emotes].col = (short)at;
+            r->emote[r->emotes++].index = (short)index;
+            at += need;
+            p += n;
+        } else {
+            if (n > cols - at) n = cols - at;
+            memcpy(r->text + at, word, (size_t)n);
+            at += n;
+            if (word == name) r->name_len = n;
+            else p += n;
         }
-        rows++;
-        p += cut;
+        first = 0;
         while (*p == ' ') p++;
     }
     return rows;
 }
 
+static int rows_height(const mr_chat_row *r, int n)
+{
+    int height = 0;
+    while (n--) height += r++->emotes ? 2 : 1;
+    return height;
+}
+
 int mr_chat_layout(const mr_chat_log *log, int cols, int rows,
-                   mr_chat_row *out)
+                   const mr_chat_emotes *emotes, mr_chat_row *out)
 {
     unsigned long have = log->total < MR_CHAT_KEEP ? log->total : MR_CHAT_KEEP;
-    unsigned long first = log->total, i;
-    int used = 0;
+    unsigned long first = log->total;
+    int used = 0, n, height;
     if (cols > MR_CHAT_COLS_MAX) cols = MR_CHAT_COLS_MAX;
     if (rows > MR_CHAT_ROWS_MAX) rows = MR_CHAT_ROWS_MAX;
     if (cols < 20 || rows < 1) return 0;
-    /* Newest first, as many whole messages as fit. */
+    if (rows < 2) emotes = NULL;
+    /* Newest first, as many whole messages as fit; out is only scratch. */
     while (have--) {
-        int n = wrap(&log->m[(first - 1) % MR_CHAT_KEEP], cols, 0, NULL);
-        if (used + n > rows) {
-            if (used) break;
-            n = rows;                  /* the newest alone is too long: cut */
-        }
-        used += n;
+        wrap(&log->m[(first - 1) % MR_CHAT_KEEP], cols, MR_CHAT_ROWS_MAX,
+             emotes, out, &height);
+        if (used && used + height > rows) break;
+        used += height;
         first--;
+        if (used >= rows) break;
     }
-    for (i = first, used = 0; i != log->total; i++)
-        used += wrap(&log->m[i % MR_CHAT_KEEP], cols, rows - used, out + used);
-    return used;
+    for (n = 0; first != log->total; first++)
+        n += wrap(&log->m[first % MR_CHAT_KEEP], cols, MR_CHAT_ROWS_MAX - n,
+                  emotes, out + n, &height);
+    /* The newest alone can be too long: cut its end. */
+    while (n && rows_height(out, n) > rows) n--;
+    return n;
 }

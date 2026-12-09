@@ -19,6 +19,7 @@
 #include "../core/mr_youtube.h"
 #include "../core/mr_twitch.h"
 #include "chat_task.h"
+#include "../core/mr_emotes.h"
 #include "hls_fetch.h"
 #include "../core/mr_codec.h"
 #include "../core/mr_cinepak.h"
@@ -1866,6 +1867,8 @@ static int control_signal_event(amiga_display *disp)
 }
 
 static int chat_cols, chat_rows;      /* 0: no chat on this screen */
+static mr_emotes chat_emote_set;
+static mr_chat_emotes chat_emote_use;
 static unsigned long chat_draws;
 static uint64_t chat_draw_us;
 
@@ -1881,10 +1884,17 @@ static void service_chat(amiga_display *disp)
     seen = chat_updates;
     start = monotonic_us();
     chat_read(&log);
-    display_show_chat(disp, rows, mr_chat_layout(&log, chat_cols, chat_rows,
-                                                 rows));
+    display_show_chat(disp, rows,
+                      mr_chat_layout(&log, chat_cols, chat_rows,
+                                     &chat_emote_use, rows),
+                      &chat_emote_set);
     chat_draws++;
     chat_draw_us += monotonic_us() - start;
+}
+
+static int find_chat_emote(const void *set, const char *word, size_t n)
+{
+    return mr_emotes_find((const mr_emotes *)set, word, n);
 }
 
 static int player_poll_event(amiga_display *disp)
@@ -1922,11 +1932,17 @@ static int player_defer_event(amiga_display *disp)
  * fullscreen/pause/volume handling, no trace dereference. opaque is unused
  * (always NULL here) - the signature matches hls_fetch_service_fn only so
  * it can be installed the same way. */
+static int early_quit;
+
 static int service_early_quit_check(void *opaque)
 {
     (void)opaque;
-    return (SetSignal(0, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F) &
-            (SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F)) != 0;
+    /* Remembered: the emotes are many fetches, and the one the signal ends is
+     * not the one that asks next. */
+    if (SetSignal(0, SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F) &
+        (SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F))
+        early_quit = 1;
+    return early_quit;
 }
 
 /* While a stream opens, show the controller what the network code is doing
@@ -1966,6 +1982,76 @@ static int service_early_open(void *opaque)
     if (FindTask(NULL) != g_main_task) return 0;
     publish_open_progress();
     return service_early_quit_check(opaque);
+}
+
+/* The emotes for the chat are fetched before playback, once for each channel
+ * (core/mr_emotes.h). Playback waits this long for them at most; what is
+ * missing then comes the next time. */
+#define EMOTE_DIR       "PROGDIR:Emotes"
+#define EMOTE_SECONDS   60
+#define EMOTE_REPLY_MAX (256UL * 1024)
+
+typedef struct {
+    const mr_http_options *options;
+    struct DateStamp start;
+} emote_fetch;
+
+static unsigned char *emote_get(void *opaque, const char *url,
+                                const char *json, size_t *len)
+{
+    emote_fetch *f = (emote_fetch *)opaque;
+    unsigned char *out = NULL;
+    int ok = json ? mr_twitch_query(json, f->options, (char **)&out, len,
+                                    EMOTE_REPLY_MAX)
+                  : mr_http_fetch_buffer(url, f->options, &out, len,
+                                         EMOTE_REPLY_MAX);
+    return ok ? out : NULL;
+}
+
+static int emote_keep_going(void *opaque, int done, int total)
+{
+    emote_fetch *f = (emote_fetch *)opaque;
+    struct DateStamp now;
+    char text[MR_PLAYER_STATUS_TEXT_MAX];
+    long seconds;
+    if (service_early_quit_check(NULL)) return 0;
+    DateStamp(&now);
+    seconds = (now.ds_Days - f->start.ds_Days) * 86400L +
+              (now.ds_Minute - f->start.ds_Minute) * 60L +
+              (now.ds_Tick - f->start.ds_Tick) / 50L;
+    if (seconds < 0 || seconds >= EMOTE_SECONDS) return 0;
+    if (total)
+        snprintf(text, sizeof text, "Getting emotes: %d of %d...", done + 1,
+                 total);
+    else
+        snprintf(text, sizeof text, "Getting emotes...");
+    player_status(MR_PLAYER_STATE_OPENING, "", text);
+    return 1;
+}
+
+static void prepare_chat_emotes(const char *channel,
+                                const mr_http_options *options)
+{
+    emote_fetch fetch;
+    mr_emotes_source source;
+    struct Process *me = (struct Process *)FindTask(NULL);
+    APTR old_window = me->pr_WindowPtr;
+    BPTR dir;
+    fetch.options = options;
+    DateStamp(&fetch.start);
+    source.opaque = &fetch;
+    source.get = emote_get;
+    source.keep_going = emote_keep_going;
+    source.today = (unsigned long)fetch.start.ds_Days + 1;  /* 0: unfinished */
+    me->pr_WindowPtr = (APTR)-1;     /* a full or protected disk: no emotes */
+    dir = Lock((CONST_STRPTR)EMOTE_DIR, ACCESS_READ);
+    if (!dir) dir = CreateDir((CONST_STRPTR)EMOTE_DIR);
+    if (dir) UnLock(dir);
+    /* Our own count of the pictures instead of the name of their server. */
+    mr_http_progress_enable(0);
+    mr_emotes_prepare(&chat_emote_set, channel, EMOTE_DIR "/", &source);
+    mr_http_progress_enable(1);
+    me->pr_WindowPtr = old_window;
 }
 
 /* HTTP's synchronous reader runs on the player task.  Pump fresh Intuition
@@ -2704,6 +2790,7 @@ int main(int argc, char **argv)
      * a token that carries the viewer's IP, so the channel URL instead. */
     const char *shown_path = NULL;
     int want_chat = 0;                /* --twitch-chat, Twitch channels only */
+    int want_emotes = 0;              /* --twitch-emotes, with --twitch-chat */
     char chat_channel[MR_CHAT_NAME_MAX] = "";
     char video_description[96], audio_description[96];
     char playing_detail[MR_PLAYER_STATUS_TEXT_MAX];
@@ -2888,6 +2975,7 @@ int main(int argc, char **argv)
                 net_queue = (int)strtoul(argv[i] + 12, NULL, 10);
             else if (!strcmp(argv[i], "--live-resync")) live_resync = 1;
             else if (!strcmp(argv[i], "--twitch-chat")) want_chat = 1;
+            else if (!strcmp(argv[i], "--twitch-emotes")) want_emotes = 1;
             else if (!strcmp(argv[i], "--live-diag")) live_diag = 1;
             else if (!strcmp(argv[i], "--h264-trace")) h264_trace = 1;
             else if (!strcmp(argv[i], "--audio-diag")) audio_diag = 1;
@@ -3163,6 +3251,13 @@ int main(int argc, char **argv)
         if (want_chat && !no_video && shown_path)
             mr_twitch_extract_channel(shown_path, chat_channel,
                                       sizeof chat_channel);
+        if (want_emotes && chat_channel[0])
+            prepare_chat_emotes(chat_channel, &twitch_options);
+        if (early_quit) {
+            printf("stopped\n");
+            player_status(MR_PLAYER_STATE_ENDED, "", "Stopped");
+            return mrplay_exit(0);
+        }
     }
     /* Resolution (if any) is done, so we now know definitively whether this
      * session is HLS. If it is not, the worker started above (for "any
@@ -3555,8 +3650,13 @@ int main(int argc, char **argv)
             chat_rows = 0;
             printf("chat: could not start\n");
         } else
-            printf("chat: #%s, %d rows of %d\n", chat_channel, chat_rows,
-                   chat_cols);
+            printf("chat: #%s, %d rows of %d, %d emotes\n", chat_channel,
+                   chat_rows, chat_cols, chat_emote_set.count);
+        if (chat_emote_set.count) {
+            chat_emote_use.find = find_chat_emote;
+            chat_emote_use.set = &chat_emote_set;
+            chat_emote_use.cols = display_chat_emote_cols(disp);
+        }
     }
     /* Everything printed so far (codec probe, media info, display backend)
      * is the last known-good state if what follows hangs before the first

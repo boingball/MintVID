@@ -20,6 +20,7 @@
 #define MR_CHAT_KEEP     16             /* messages kept for redrawing       */
 #define MR_CHAT_COLS_MAX 80
 #define MR_CHAT_ROWS_MAX 24
+#define MR_CHAT_ROW_EMOTES 12
 
 typedef struct {
     char name[MR_CHAT_NAME_MAX];
@@ -34,7 +35,16 @@ typedef struct {
 typedef struct mr_chat_row {
     char text[MR_CHAT_COLS_MAX + 1];    /* padded with spaces to the width   */
     int  name_len;                      /* leading characters of the name    */
+    int  emotes;                        /* with any, the row is two high     */
+    struct { short col, index; } emote[MR_CHAT_ROW_EMOTES];
 } mr_chat_row;
+
+/* The emote for a word of n characters, or -1 (mr_emotes_find()). */
+typedef struct {
+    int (*find)(const void *set, const char *word, size_t n);
+    const void *set;
+    int cols;                           /* how many columns one takes        */
+} mr_chat_emotes;
 
 /* Collects received bytes into lines. A line too long for it is dropped. */
 typedef struct {
@@ -61,9 +71,10 @@ int mr_chat_parse(const char *line, mr_chat_message *msg, char *reply,
 
 void mr_chat_log_add(mr_chat_log *log, const mr_chat_message *msg);
 
-/* Wraps the newest messages into rows of cols characters, newest last, and
- * returns how many of rows are used. */
+/* Wraps the newest messages into rows of cols characters, newest last, that
+ * together are at most `rows` high, and returns how many there are. Words that
+ * emotes knows leave a gap for the picture. emotes may be NULL. */
 int mr_chat_layout(const mr_chat_log *log, int cols, int rows,
-                   mr_chat_row *out);
+                   const mr_chat_emotes *emotes, mr_chat_row *out);
 
 #endif /* MR_TWITCH_CHAT_H */

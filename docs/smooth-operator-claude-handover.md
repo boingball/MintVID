@@ -127,3 +127,12 @@ The physical tests of all this are pending.
 The Twitch windows have a **Chat** tick box (`--twitch-chat`). `amiga/chat_task.c` reads the channel's public IRC chat as an anonymous `justinfan` user in a task of its own; `core/mr_twitch_chat.c` parses and wraps it, with host tests. The AGA full-screen display moves the picture to the top and draws the chat below it: 11 rows of 40 for 160p, 9 rows of 80 for 360p. Pictures that leave fewer than 4 rows, window modes, RTG and PiStorm show no chat. Emoji are left out.
 
 Checked live on the emulated 68060 in HAM8 and 256 colours, through the window and at 360p, including the exit. On a channel with about 8 messages a second, audio decoding took about 5 s longer over 46 s and sound starvations rose from roughly 45-130 to 135-180, with some pictures lost. Joining a silent channel instead cost little, so most of that is the incoming traffic. Drawing is 1-4 %. The physical test is pending.
+
+## Twitch emotes (9 December 2026)
+
+A second tick box, `--twitch-emotes`. Before playback `core/mr_emotes.c` asks Twitch's GraphQL address for the channel's subscriber emotes, fetches the 28x28 PNGs, shrinks them to 16x16 and saves them as `PROGDIR:Emotes/<channel>`. 24 common ones (Kappa, LUL...) are in `common.set`. The chat then matches whole words, so there is no network or tag traffic for them during playback. Rows with emotes are two lines high.
+
+- Playback waits 60 s at most. An unfinished set is saved and continued the next time. A list is asked for again after 30 days. Delete a file to start afresh.
+- The emulated 68060 managed about 36 pictures in 60 s: each needs its own HTTPS connection, because `mr_http.c` always sends `Connection: close`. Keeping one open would be the next improvement.
+- BTTV, FFZ and 7TV emotes are not supported. They are most of what very large channels use: xqc has 955 on 7TV in a 2.3 MB list, against 66 of its own. kim_justice had none there; brekk1e had 14 on BTTV and 35 on 7TV, beside 14 of their own.
+- Checked in the emulator: live through both windows, HAM8, 256 colours and 360p, cached and continued sets, Stop during the download. The pictures were checked with test messages in a throwaway build, since nobody used a subscriber emote at the right moment. The physical test is pending.
