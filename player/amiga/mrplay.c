@@ -2790,6 +2790,8 @@ int main(int argc, char **argv)
      * a token that carries the viewer's IP, so the channel URL instead. */
     const char *shown_path = NULL;
     int want_chat = 0;                /* --twitch-chat, Twitch channels only */
+    int smoosh_clean = 0;             /* --smoosh-clean: no picture after a drop
+                                       * until the next keyframe            */
     int want_emotes = 0;              /* --twitch-emotes, with --twitch-chat */
     char chat_channel[MR_CHAT_NAME_MAX] = "";
     char video_description[96], audio_description[96];
@@ -2891,7 +2893,7 @@ int main(int argc, char **argv)
                "[--wpa|--c2p|--riva-c2p|--kalms-c2p|--direct-c2p] "
                "[--cd32] [--fullscreen] [--hls-low] [--net-queue=N] [--live-resync] "
                "[--fast-buffer=auto|off|4|8|16|32|64] [--net-preload] "
-               "[--h264-speed=auto|adaptive|quality|balanced|fast|turbo|turbo+|smoosh] "
+               "[--h264-speed=auto|adaptive|quality|balanced|fast|turbo|turbo+|smoosh] [--smoosh-clean] [--smoosh-deblock] "
                "[--skip-trigger=200..2000] [--rtg-half] "
                "[--dv-speed=quality|fast] "
                "[--mpeg2-speed=quality|fast|auto] "
@@ -2975,6 +2977,9 @@ int main(int argc, char **argv)
                 net_queue = (int)strtoul(argv[i] + 12, NULL, 10);
             else if (!strcmp(argv[i], "--live-resync")) live_resync = 1;
             else if (!strcmp(argv[i], "--twitch-chat")) want_chat = 1;
+            else if (!strcmp(argv[i], "--smoosh-clean")) smoosh_clean = 1;
+            else if (!strcmp(argv[i], "--smoosh-deblock"))
+                mr_h264_set_smoosh_deblock(1);
             else if (!strcmp(argv[i], "--twitch-emotes")) want_emotes = 1;
             else if (!strcmp(argv[i], "--live-diag")) live_diag = 1;
             else if (!strcmp(argv[i], "--h264-trace")) h264_trace = 1;
@@ -5709,6 +5714,11 @@ int main(int argc, char **argv)
                         if (drop_disposable) adaptive_skipped++;
                         if (smoosh_drop_req) smoosh_dropped++;
                         if (smoosh_audio_drop) smoosh_audio_dropped++;
+                        /* The pictures after a dropped one are built on the
+                         * wrong picture until the next keyframe: with
+                         * --smoosh-clean, hold the last good one instead. */
+                        if (smoosh_clean && smoosh_drop_req)
+                            mr_h264_await_keyframe(&dec);
                     } else if (smoosh_mode) {
                         smoosh_last_decode_us = monotonic_us();
                     }

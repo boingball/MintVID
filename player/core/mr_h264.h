@@ -100,6 +100,13 @@ void mr_h264_set_skip_output(mr_decoder *dec, int skip);
  * without freezing the picture until the next keyframe. Anything the
  * classifier cannot parse is treated as a keyframe and decoded. */
 void mr_h264_set_drop_nonsync(mr_decoder *dec, int drop);
+/* Smoosh experiments (Shell switches, off by default):
+ * after a dropped picture, drop the rest until the next keyframe, so the
+ * pictures shown are never built on a missing one ... */
+void mr_h264_await_keyframe(mr_decoder *dec);
+/* ... and keep H.264's deblocking in Smoosh. Takes effect at the next
+ * mr_h264_set_speed_mode(). */
+void mr_h264_set_smoosh_deblock(int on);
 /* Start libavc afresh with the same settings, continuing at the next
  * keyframe. Needed after switching to or from Turbo+ mid-stream, because
  * libavc fixes its output delay at the first picture. */

@@ -1453,6 +1453,19 @@ void mr_h264_set_drop_nonsync(mr_decoder *dec, int drop)
     s->drop_nonsync = drop != 0;
 }
 
+void mr_h264_await_keyframe(mr_decoder *dec)
+{
+    if (dec && dec->codec == &mr_codec_h264 && dec->priv)
+        ((h264_state *)dec->priv)->await_sync = 1;
+}
+
+static int g_smoosh_deblock;
+
+void mr_h264_set_smoosh_deblock(int on)
+{
+    g_smoosh_deblock = on != 0;
+}
+
 void mr_h264_set_drop_disposable(mr_decoder *dec, int drop)
 {
     if (dec && dec->codec == &mr_codec_h264 && dec->priv)
@@ -1637,7 +1650,8 @@ int mr_h264_set_speed_mode(mr_decoder *dec, mr_h264_speed_mode mode)
          * up to the next IDR. */
         mc = MR_MC_QUALITY_BILINEAR;
         skip_mode = IVD_SKIP_B;
-        in.i4_degrade_type = (1 << 1) | (1 << 3);
+        /* Bit 1 turns deblocking off; --smoosh-deblock keeps it. */
+        in.i4_degrade_type = g_smoosh_deblock ? (1 << 3) : (1 << 1) | (1 << 3);
         in.i4_degrade_pics = 4;
         break;
     case MR_H264_SPEED_TURBO_PLUS:
