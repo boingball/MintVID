@@ -170,6 +170,14 @@ void display_set_timing_mode(int on);
 void display_set_fullscreen(int on);
 void display_set_subtitles(int on);
 void display_show_subtitle(amiga_display *d, const char *text);
+/* Twitch chat under the picture. Set it before display_open(): a native
+ * full-screen picture that leaves enough rows free then goes to the top.
+ * display_chat_size() gives the room in characters, 0 when there is none. */
+struct mr_chat_row;
+void display_set_chat(int on);
+int display_chat_size(amiga_display *d, int *cols, int *rows);
+void display_show_chat(amiga_display *d, const struct mr_chat_row *rows,
+                       int count);
 /* RTG private screens normally try 16-bit modes first, for the least memory
  * traffic when the 68k writes every pixel. With this set they try 32-bit,
  * then 24-bit, then 16-bit: for a decoder that converts on other hardware,

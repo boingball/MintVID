@@ -127,6 +127,7 @@
 #include "display_backend.h"
 #include "mr_akiko.h"
 #include "../core/mr_dither.h"
+#include "../core/mr_twitch_chat.h"
 #include "../core/mr_ham.h"
 #include "../core/mr_scale.h"
 #include "../core/mr_c2p.h"
@@ -226,10 +227,21 @@ int display_aga_kalms_timing(unsigned long *conversion_ms)
     return s_kalms_active;
 }
 
+/* Chat rows under the picture, in topaz 8 */
+#define CHAT_GAP         4
+#define CHAT_FONT_WIDTH  8
+#define CHAT_FONT_HEIGHT 8
+#define CHAT_ROWS_MIN    4
+#define CHAT_PENS        6
+
 typedef struct {
     struct Screen  *scr;
     struct Window  *win;
     mr_subtitle_band subtitle;
+    struct TextFont *chat_font;     /* NULL: no room for chat, or not asked  */
+    int             chat_y, chat_cols, chat_rows;
+    LONG            chat_black, chat_white, chat_pens[CHAT_PENS];
+    mr_chat_row     chat_shown[MR_CHAT_ROWS_MAX];
     struct RastPort temprp;      /* only used on the WritePixelArray8 path  */
     struct BitMap  *tempbm;
     unsigned char  *enc;         /* 1x encode buffer (scale==2 only)        */
@@ -674,6 +686,14 @@ static void *aga_open(int w, int h, const char *title)
     if (s->kalms_kind == KALMS_1X1_8_BM)
         s->kalms_src_width = s->pw;
     s->y0 = (display_video_height(sh) - dh) / 2;
+    if (g_display_chat && !g_display_subtitles &&
+        sh - dh >= CHAT_GAP + CHAT_ROWS_MIN * CHAT_FONT_HEIGHT) {
+        s->y0 = 0;
+        s->chat_y = dh + CHAT_GAP;
+        s->chat_cols = sw / CHAT_FONT_WIDTH;
+        s->chat_rows = (sh - s->chat_y) / CHAT_FONT_HEIGHT;
+        if (s->chat_rows > MR_CHAT_ROWS_MAX) s->chat_rows = MR_CHAT_ROWS_MAX;
+    }
     s->x0byte = s->x0 >> 3;
 
     s->scr = OpenScreenTags(NULL,
@@ -780,7 +800,8 @@ static void *aga_open(int w, int h, const char *title)
      * hardware-derived half-brite bit) with no hold-and-modify state at all,
      * so it's exactly the same "a byte fully determines its own pixel" case
      * indexed output already was before the HAM extension existed. */
-    s->copper_vdouble = g_aga_copper_vdouble && !g_display_subtitles && g_aga_c2p < 5 &&
+    s->copper_vdouble = g_aga_copper_vdouble && !g_display_subtitles &&
+                        !s->chat_rows && g_aga_c2p < 5 &&
                         scale == 2 && !resize &&
                         !lace && s->kalms_kind == KALMS_NONE &&
                         (c2p || riva_c2p_mode || akiko) &&
@@ -1459,6 +1480,68 @@ static void aga_subtitle(void *handle, const char *text)
                           text, &s->subtitle);
 }
 
+/* Opens the font and picks the pens at the first use, once the screen has its
+ * palette. Pens below 64 set a colour outright in HAM too, which is all that
+ * FindColor() looks through there. */
+static int aga_chat_size(void *handle, int *cols, int *rows)
+{
+    static const ULONG names[CHAT_PENS][3] = {
+        { 0x55, 0xff, 0x55 }, { 0x55, 0xff, 0xff }, { 0xff, 0xff, 0x55 },
+        { 0xff, 0xaa, 0x55 }, { 0xff, 0x88, 0xff }, { 0x88, 0xaa, 0xff }
+    };
+    static struct TextAttr topaz8 = { (STRPTR)"topaz.font", CHAT_FONT_HEIGHT,
+                                      0, FPF_ROMFONT };
+    aga_state *s = handle;
+    if (!s->chat_rows) return 0;
+    if (!s->chat_font) {
+        struct ColorMap *map = s->scr->ViewPort.ColorMap;
+        LONG last = s->ham >= 8 ? 63 : s->ham ? 15 : -1;
+        int i;
+        s->chat_font = OpenFont(&topaz8);
+        if (!s->chat_font) return 0;
+        s->chat_black = FindColor(map, 0, 0, 0, last);
+        s->chat_white = FindColor(map, ~0UL, ~0UL, ~0UL, last);
+        for (i = 0; i < CHAT_PENS; i++)
+            s->chat_pens[i] = FindColor(map, names[i][0] * 0x01010101UL,
+                                        names[i][1] * 0x01010101UL,
+                                        names[i][2] * 0x01010101UL, last);
+    }
+    *cols = s->chat_cols;
+    *rows = s->chat_rows;
+    return 1;
+}
+
+/* Rows grow upwards from the bottom. One that has not changed is left alone. */
+static void aga_show_chat(void *handle, const mr_chat_row *rows, int count)
+{
+    aga_state *s = handle;
+    struct RastPort *rp = s->win->RPort;
+    struct TextFont *old = rp->Font;
+    int i, cols, all;
+    if (!aga_chat_size(s, &cols, &all)) return;
+    if (count > all) count = all;
+    SetFont(rp, s->chat_font);
+    SetDrMd(rp, JAM2);
+    for (i = 0; i < count; i++) {
+        const mr_chat_row *row = &rows[i];
+        int at = all - count + i, n = row->name_len;
+        unsigned hash = 0;
+        int k;
+        if (n == s->chat_shown[at].name_len &&
+            !strcmp(row->text, s->chat_shown[at].text)) continue;
+        s->chat_shown[at] = *row;
+        for (k = 0; k < n; k++) hash = hash * 31u + (UBYTE)row->text[k];
+        Move(rp, 0, s->chat_y + at * CHAT_FONT_HEIGHT +
+                    s->chat_font->tf_Baseline);
+        SetABPenDrMd(rp, s->chat_pens[hash % CHAT_PENS], s->chat_black, JAM2);
+        if (n) Text(rp, (CONST_STRPTR)row->text, n);
+        SetAPen(rp, s->chat_white);
+        if (cols > n) Text(rp, (CONST_STRPTR)row->text + n, cols - n);
+    }
+    if (old) SetFont(rp, old);
+    WaitBlit();
+}
+
 static void aga_close(void *handle)
 {
     aga_state *s = (aga_state *)handle;
@@ -1468,6 +1551,7 @@ static void aga_close(void *handle)
     if (!s) return;
 
     mr_yuv_planar_queue_disable();
+    if (s->chat_font) CloseFont(s->chat_font);
 
     /* A real-hardware run hit a Guru 81000005 (CPU Zero Divide) here, on
      * exit, specifically with copper_vdouble active - i.e. exactly the
@@ -1583,6 +1667,8 @@ const display_backend backend_aga = {
     .open = aga_open,
     .show = aga_show,
     .subtitle = aga_subtitle,
+    .chat_size = aga_chat_size,
+    .show_chat = aga_show_chat,
     .poll = aga_poll,
     .close = aga_close,
     .wait_mask = aga_wait_mask,

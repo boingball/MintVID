@@ -277,7 +277,7 @@ track, subtitles).
 | AVI, QuickTime MOV/MP4, Matroska/MKV and MPEG-TS/M2TS demuxers | ✅ packet-streamed from disk or HTTP(S); no whole-file allocation |
 | HTTP/HTTPS URL input | ✅ redirects, byte-range seeking and 256 KiB rewind cache |
 | Public YouTube URLs | ✅ live HLS plus experimental muxed 360p/720p H.264/AAC playback for compatible uploads |
-| Twitch live channels | 🧪 experimental: the controllers' **Twitch** button, or `https://www.twitch.tv/<channel>`; in software or with PiStorm VideoCore decoding. Small channels Twitch only streams at full size can't be played |
+| Twitch live channels | 🧪 experimental: the controllers' **Twitch** button, with favourites, or `https://www.twitch.tv/<channel>`; **Chat** (`--twitch-chat`) shows the channel's chat under the picture on a native full screen, read-only and without an account; in software or with PiStorm VideoCore decoding. Small channels Twitch only streams at full size can't be played |
 | YouTube search | ✅ no-key ReAction and OS 3.0 GadTools browsers; All/Videos/Live/Shorts/Hashtags modes and native playback handoff |
 | Cinepak (CVID) decoder | ✅ ffmpeg-validated (AVI + MOV) |
 | Microsoft Video 1 — MSVC/CRAM AVI | ✅ native 8/16-bit RGB24 decoder; compatible WHAM streams accepted |

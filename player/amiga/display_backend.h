@@ -114,6 +114,10 @@ typedef struct {
     void  (*show_native)(void *handle, int fmt, const unsigned char *pix,
                          int w, int h, int stride, int dy0, int dy1,
                          mr_display_service_fn service, void *service_opaque);
+    /* Optional: text rows beside the picture (display_set_chat()). */
+    int   (*chat_size)(void *handle, int *cols, int *rows);
+    void  (*show_chat)(void *handle, const struct mr_chat_row *rows,
+                       int count);
 } display_backend;
 
 extern const display_backend backend_cgx;
@@ -140,6 +144,7 @@ extern int g_aga_copper_vdouble; /* 1 = copper-assisted vertical 2x, see
                                    * display_set_copper_vdouble()             */
 extern int g_display_fullscreen;
 extern int g_display_subtitles;
+extern int g_display_chat;
 extern int g_display_truecolour; /* RTG private screens: deepest mode first */
 extern int g_aga_window;  /* 0 off, 1 Window, 2 Window (Half) */
 

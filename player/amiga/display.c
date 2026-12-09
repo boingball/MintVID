@@ -47,6 +47,7 @@ int g_aga_copper_vdouble = 0;
 int g_display_want_time = 0;  /* enable RTG geometry diagnostics (--time)   */
 int g_display_fullscreen = 0;
 int g_display_subtitles = 0;
+int g_display_chat = 0;
 int g_display_truecolour = 0;
 
 void display_set_force_aga(int on) { g_force_aga = on; }
@@ -554,6 +555,19 @@ unsigned long display_wait_mask(amiga_display *d)
 void display_show_subtitle(amiga_display *d, const char *text)
 {
     if (d && d->be->subtitle) d->be->subtitle(d->h, text);
+}
+
+void display_set_chat(int on) { g_display_chat = on != 0; }
+
+int display_chat_size(amiga_display *d, int *cols, int *rows)
+{
+    return d && d->be->chat_size && d->be->chat_size(d->h, cols, rows);
+}
+
+void display_show_chat(amiga_display *d, const struct mr_chat_row *rows,
+                       int count)
+{
+    if (d && d->be->show_chat) d->be->show_chat(d->h, rows, count);
 }
 
 int display_video_height(int height)

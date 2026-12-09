@@ -18,6 +18,7 @@
 #include "../core/mr_http.h"
 #include "../core/mr_youtube.h"
 #include "../core/mr_twitch.h"
+#include "chat_task.h"
 #include "hls_fetch.h"
 #include "../core/mr_codec.h"
 #include "../core/mr_cinepak.h"
@@ -597,6 +598,7 @@ static int mrplay_exit(int code)
      * bsdsocket/AmiSSL state. hls_fetch_stop() cannot abandon the worker:
      * its entry point lives in this executable's segment, so main() must not
      * return until that task has acknowledged a complete owner-task cleanup. */
+    chat_stop();
     hls_fetch_stop();
     mr_http_net_shutdown();
     control_port_close();
@@ -1863,9 +1865,32 @@ static int control_signal_event(amiga_display *disp)
     return MR_EV_NONE;
 }
 
+static int chat_cols, chat_rows;      /* 0: no chat on this screen */
+static unsigned long chat_draws;
+static uint64_t chat_draw_us;
+
+/* Runs for every input poll. The chat task lets messages gather for a second,
+ * which also limits the redraws; one takes about 20 ms on an emulated 68060. */
+static void service_chat(amiga_display *disp)
+{
+    static mr_chat_log log;
+    static mr_chat_row rows[MR_CHAT_ROWS_MAX];
+    static unsigned long seen;
+    uint64_t start;
+    if (!chat_rows || chat_updates == seen) return;
+    seen = chat_updates;
+    start = monotonic_us();
+    chat_read(&log);
+    display_show_chat(disp, rows, mr_chat_layout(&log, chat_cols, chat_rows,
+                                                 rows));
+    chat_draws++;
+    chat_draw_us += monotonic_us() - start;
+}
+
 static int player_poll_event(amiga_display *disp)
 {
     int ev = control_signal_event(disp);
+    service_chat(disp);
     if (ev == MR_EV_NONE) ev = display_poll_event(disp);
     if (ev == MR_EV_VOLUME_UP) { apply_volume_step(8); return MR_EV_NONE; }
     if (ev == MR_EV_VOLUME_DOWN) { apply_volume_step(-8); return MR_EV_NONE; }
@@ -2678,6 +2703,8 @@ int main(int argc, char **argv)
     /* What logs show for the media: a Twitch playlist URL is signed with
      * a token that carries the viewer's IP, so the channel URL instead. */
     const char *shown_path = NULL;
+    int want_chat = 0;                /* --twitch-chat, Twitch channels only */
+    char chat_channel[MR_CHAT_NAME_MAX] = "";
     char video_description[96], audio_description[96];
     char playing_detail[MR_PLAYER_STATUS_TEXT_MAX];
     mr_youtube_media_kind youtube_kind = MR_YOUTUBE_MEDIA_NONE;
@@ -2860,6 +2887,7 @@ int main(int argc, char **argv)
             else if (!strncmp(argv[i], "--net-queue=", 12))
                 net_queue = (int)strtoul(argv[i] + 12, NULL, 10);
             else if (!strcmp(argv[i], "--live-resync")) live_resync = 1;
+            else if (!strcmp(argv[i], "--twitch-chat")) want_chat = 1;
             else if (!strcmp(argv[i], "--live-diag")) live_diag = 1;
             else if (!strcmp(argv[i], "--h264-trace")) h264_trace = 1;
             else if (!strcmp(argv[i], "--audio-diag")) audio_diag = 1;
@@ -3132,6 +3160,9 @@ int main(int argc, char **argv)
         shown_path = media_path;
         media_path = twitch_media;
         printf("Twitch: live HLS playlist found (experimental)\n");
+        if (want_chat && !no_video && shown_path)
+            mr_twitch_extract_channel(shown_path, chat_channel,
+                                      sizeof chat_channel);
     }
     /* Resolution (if any) is done, so we now know definitively whether this
      * session is HLS. If it is not, the worker started above (for "any
@@ -3494,6 +3525,7 @@ int main(int argc, char **argv)
     /* A hardware decoder writes the screen's rows itself, so the 68k pays
      * nothing for a deeper screen but a longer row copy: take the colours. */
     display_set_truecolour(mr_codec_is_hw(codec));
+    display_set_chat(chat_channel[0] != 0);
     disp = display_open(rtg_half_active ? vi->width / 2 : vi->width,
                         rtg_half_active ? vi->height / 2 : vi->height,
                         "MintVID");
@@ -3516,6 +3548,16 @@ int main(int argc, char **argv)
                  mr_decoder_close(&dec); mr_demux_close(dx);
                  free(buf); return mrplay_exit(10); }
     printf("display backend: %s\n", display_backend_name(disp));
+    if (chat_channel[0]) {
+        if (!display_chat_size(disp, &chat_cols, &chat_rows))
+            printf("chat: no room beside this picture\n");
+        else if (!chat_start(chat_channel)) {
+            chat_rows = 0;
+            printf("chat: could not start\n");
+        } else
+            printf("chat: #%s, %d rows of %d\n", chat_channel, chat_rows,
+                   chat_cols);
+    }
     /* Everything printed so far (codec probe, media info, display backend)
      * is the last known-good state if what follows hangs before the first
      * frame decodes - a real, observed failure mode on some IPTV streams.
@@ -6137,6 +6179,9 @@ drain_decoded_output:
                    (unsigned long)(benchmark_first_pts_us / 1000),
                    (unsigned long)(benchmark_last_pts_us / 1000),
                    benchmark_timed_pictures);
+        if (chat_draws)
+            printf("benchmark chat: draws=%lu total=%lu ms\n", chat_draws,
+                   (unsigned long)(chat_draw_us / 1000));
         if (benchmark_subtitle_calls)
             printf("benchmark subtitles: calls=%lu total=%lu us max=%lu us\n",
                    benchmark_subtitle_calls, (unsigned long)benchmark_subtitle_us,
@@ -6203,6 +6248,7 @@ drain_decoded_output:
     shutdown_checkpoint(want_time, "close audio output");
     if (audio) audio_close(audio);
     shutdown_checkpoint(want_time, "close display/P96 overlay");
+    chat_rows = 0;
     display_close(disp);
     shutdown_checkpoint(want_time, "close video decoder");
     mr_decoder_close(&dec);

@@ -181,6 +181,7 @@ typedef struct mr_play_options {
     unsigned hls_max_height;
     unsigned hls_max_fps;
     int live_resync;   /* pass --live-resync: catch up / reconnect live streams */
+    int twitch_chat;   /* pass --twitch-chat: show the channel's chat */
     mr_h264_performance h264_performance;
     mr_audio_rate_mode audio_rate;
     mr_fast_buffer_mode fast_buffer;

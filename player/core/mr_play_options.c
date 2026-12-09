@@ -288,6 +288,7 @@ static int append_playback_flags(char *out, size_t cap,
         if (!append_option(out, cap, number)) return 0;
     }
     if (o->live_resync && !append_option(out, cap, "--live-resync")) return 0;
+    if (o->twitch_chat && !append_option(out, cap, "--twitch-chat")) return 0;
     fast_buffer = o->fast_buffer == MR_FAST_BUFFER_OFF ? "off" :
                   o->fast_buffer == MR_FAST_BUFFER_4MB ? "4" :
                   o->fast_buffer == MR_FAST_BUFFER_8MB ? "8" :

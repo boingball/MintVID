@@ -1526,7 +1526,7 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
 {
     struct List qualities, favs;
     Object *channel, *quality, *watch, *cancel, *fav_list, *add, *remove;
-    Object *favs_label, *edit = NULL;
+    Object *favs_label, *chat, *chat_label, *edit = NULL;
     Object *channel_label, *quality_label;
     Object *buttons = NULL, *layout = NULL, *winobj = NULL;
     struct Window *w = NULL;
@@ -1573,6 +1573,12 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
     remove = (Object *)NewObject(BUTTON_GetClass(), NULL,
         GA_ID, MR_TW_REMOVE, GA_Text, (ULONG)"Remove",
         GA_RelVerify, TRUE, TAG_DONE);
+    chat = (Object *)NewObject(CHECKBOX_GetClass(), NULL,
+        GA_ID, MR_TW_CHAT, GA_RelVerify, TRUE,
+        GA_Text, (ULONG)"Show under the picture",
+        CHECKBOX_Checked, (ULONG)mr_twitch_chat, TAG_DONE);
+    chat_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Chat", TAG_DONE);
     favs_label = (Object *)NewObject(LABEL_GetClass(), NULL,
         LABEL_Text, (ULONG)"Favourites", TAG_DONE);
     channel_label = (Object *)NewObject(LABEL_GetClass(), NULL,
@@ -1586,7 +1592,7 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
             LAYOUT_AddChild, (ULONG)add,
             LAYOUT_AddChild, (ULONG)remove, TAG_DONE);
     if (channel && quality && watch && cancel && channel_label &&
-        quality_label && fav_list && favs_label && edit)
+        quality_label && fav_list && favs_label && chat && chat_label && edit)
         buttons = (Object *)NewObject(LAYOUT_GetClass(), NULL,
             LAYOUT_Orientation, LAYOUT_ORIENT_HORIZ, LAYOUT_SpaceInner, TRUE,
             LAYOUT_EvenSize, TRUE,
@@ -1600,6 +1606,8 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
             CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)channel_label,
             LAYOUT_AddChild, (ULONG)quality,
             CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)quality_label,
+            LAYOUT_AddChild, (ULONG)chat,
+            CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)chat_label,
             LAYOUT_AddChild, (ULONG)fav_list,
             CHILD_Label, (ULONG)favs_label,
             LAYOUT_AddChild, (ULONG)edit,
@@ -1685,12 +1693,13 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
                         DisplayBeep(w->WScreen);
                 }
                 if (play) {
-                    ULONG text = 0, selected = 0;
+                    ULONG text = 0, selected = 0, checked = 0;
                     GetAttr(STRINGA_TextVal, channel, &text);
                     GetAttr(CHOOSER_Selected, quality, &selected);
+                    GetAttr(CHECKBOX_Checked, chat, &checked);
                     if (text && mr_twitch_accept((const char *)text,
-                                                 (int)selected, url,
-                                                 url_size))
+                                                 (int)selected,
+                                                 checked != 0, url, url_size))
                         accepted = done = 1;
                     else {
                         DisplayBeep(w->WScreen);
@@ -1726,6 +1735,8 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
         }
         if (fav_list) DisposeObject(fav_list);
         if (favs_label) DisposeObject(favs_label);
+        if (chat) DisposeObject(chat);
+        if (chat_label) DisposeObject(chat_label);
         if (channel) DisposeObject(channel);
         if (quality) DisposeObject(quality);
         if (channel_label) DisposeObject(channel_label);

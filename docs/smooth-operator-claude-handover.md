@@ -121,3 +121,9 @@ A Codex test process from the morning, `mr_decode .../mbaff.mp4` (PID 177515), w
 - Turbo labels some pictures with out-of-order timestamps on streams with B-frames. The unpatched libavc does the same. Not investigated.
 
 The physical tests of all this are pending.
+
+## Twitch chat (9 December 2026)
+
+The Twitch windows have a **Chat** tick box (`--twitch-chat`). `amiga/chat_task.c` reads the channel's public IRC chat as an anonymous `justinfan` user in a task of its own; `core/mr_twitch_chat.c` parses and wraps it, with host tests. The AGA full-screen display moves the picture to the top and draws the chat below it: 11 rows of 40 for 160p, 9 rows of 80 for 360p. Pictures that leave fewer than 4 rows, window modes, RTG and PiStorm show no chat. Emoji are left out.
+
+Checked live on the emulated 68060 in HAM8 and 256 colours, through the window and at 360p, including the exit. On a channel with about 8 messages a second, audio decoding took about 5 s longer over 46 s and sound starvations rose from roughly 45-130 to 135-180, with some pictures lost. Joining a silent channel instead cost little, so most of that is the incoming traffic. Drawing is 1-4 %. The physical test is pending.

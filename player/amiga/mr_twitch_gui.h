@@ -7,8 +7,8 @@
  * channel becomes https://www.twitch.tv/<channel>, which plays through the
  * normal Play path (mrplay, or mrberry on a PiStorm display), and every
  * Twitch URL a controller plays gets the chosen quality's settings for that
- * session only. The last channel, the quality and the favourite channels are
- * kept in ENV(ARC):MintVID-Twitch, one per line.
+ * session only. The last channel, the quality (then "c" with chat on) and the
+ * favourite channels are kept in ENV(ARC):MintVID-Twitch, one per line.
  */
 #ifndef MR_TWITCH_GUI_H
 #define MR_TWITCH_GUI_H
@@ -46,6 +46,7 @@ static STRPTR mr_twitch_quality_labels[] = {
 /* The channel last chosen and its quality, for this run and the next. */
 static char mr_twitch_channel[MR_TWITCH_CHANNEL_MAX];
 static int mr_twitch_quality = MR_TWITCH_Q_FAST;
+static int mr_twitch_chat;      /* show the chat under the picture */
 
 /* Favourite channels, in alphabetical order. */
 #define MR_TWITCH_FAV_MAX 32
@@ -100,6 +101,7 @@ static void mr_twitch_apply(mr_play_options *o, int quality)
 {
     int pistorm = mr_display_uses_external_player(o->display);
     o->live_resync = 1;
+    o->twitch_chat = mr_twitch_chat;
     if (quality == MR_TWITCH_Q_FAST) {
         o->hls_max_width = 320;
         o->hls_max_height = 180;
@@ -172,6 +174,7 @@ static void mr_twitch_prefs_parse(char *buf)
         } else if (n == 1) {
             if (line[0] >= '0' && line[0] < '0' + MR_TWITCH_Q_COUNT)
                 mr_twitch_quality = line[0] - '0';
+            mr_twitch_chat = line[0] && line[1] == 'c';
         } else
             mr_twitch_fav_add(line);
         line = next;
@@ -201,8 +204,8 @@ static void mr_twitch_prefs_load(void)
 
 static int mr_twitch_prefs_format(char *buf, size_t size)
 {
-    int i, n = snprintf(buf, size, "%s\n%d\n", mr_twitch_channel,
-                        mr_twitch_quality);
+    int i, n = snprintf(buf, size, "%s\n%d%s\n", mr_twitch_channel,
+                        mr_twitch_quality, mr_twitch_chat ? "c" : "");
     for (i = 0; i < mr_twitch_fav_count && n > 0 && n < (int)size; i++)
         n += snprintf(buf + n, size - (size_t)n, "%s\n", mr_twitch_favs[i]);
     return n > 0 && n < (int)size ? n : 0;
@@ -228,11 +231,11 @@ static void mr_twitch_prefs_save(void)
 }
 
 enum { MR_TW_STRING = 1, MR_TW_QUALITY, MR_TW_OK, MR_TW_CANCEL, MR_TW_FAVS,
-       MR_TW_ADD, MR_TW_REMOVE };
+       MR_TW_ADD, MR_TW_REMOVE, MR_TW_CHAT };
 
 /* Watch or Return: take what was typed. 0 if it isn't a channel. */
-static int mr_twitch_accept(const char *typed, int quality, char *url,
-                            size_t url_size)
+static int mr_twitch_accept(const char *typed, int quality, int chat,
+                            char *url, size_t url_size)
 {
     char channel[MR_TWITCH_CHANNEL_MAX];
     if (!mr_twitch_clean_channel(typed, channel, sizeof(channel))) return 0;
@@ -240,6 +243,7 @@ static int mr_twitch_accept(const char *typed, int quality, char *url,
     strcpy(mr_twitch_channel, channel);
     if (quality >= 0 && quality < MR_TWITCH_Q_COUNT)
         mr_twitch_quality = quality;
+    mr_twitch_chat = chat;
     mr_twitch_prefs_save();
     return 1;
 }
@@ -279,7 +283,7 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
     struct Gadget *glist = NULL, *g, *string_gad, *quality_gad, *fav_gad;
     struct List favs;
     struct Node nodes[MR_TWITCH_FAV_MAX];
-    int picked = -1;
+    int picked = -1, chat;
     ULONG picked_s = 0, picked_us = 0;
     struct NewGadget ng;
     struct Window *w = NULL;
@@ -291,6 +295,7 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
     if (!screen) return 0;
     mr_twitch_prefs_load();
     quality = mr_twitch_quality;
+    chat = mr_twitch_chat;
     mr_twitch_fav_nodes(&favs, nodes);
     vi = GetVisualInfoA(screen, NULL);
     if (!vi || !(g = CreateContext(&glist))) goto out;
@@ -312,7 +317,12 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
     quality_gad = g = CreateGadget(CYCLE_KIND, g, &ng,
                                    GTCY_Labels, (ULONG)mr_twitch_quality_labels,
                                    GTCY_Active, (ULONG)quality, TAG_DONE);
-    ng.ng_TopEdge += 20; ng.ng_Height = 60;
+    ng.ng_TopEdge += 20; ng.ng_Height = 11;
+    ng.ng_GadgetText = (UBYTE *)"Chat";
+    ng.ng_GadgetID = MR_TW_CHAT;
+    g = CreateGadget(CHECKBOX_KIND, g, &ng, GTCB_Checked, (ULONG)chat,
+                     TAG_DONE);
+    ng.ng_TopEdge += 15; ng.ng_Height = 60;
     ng.ng_GadgetText = (UBYTE *)"Favourites";
     ng.ng_GadgetID = MR_TW_FAVS;
     fav_gad = g = CreateGadget(LISTVIEW_KIND, g, &ng,
@@ -374,6 +384,8 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
                 int watch = src->GadgetID == MR_TW_OK ||
                             src->GadgetID == MR_TW_STRING;
                 if (src->GadgetID == MR_TW_QUALITY) quality = code;
+                else if (src->GadgetID == MR_TW_CHAT)
+                    chat = (src->Flags & GFLG_SELECTED) != 0;
                 else if (src->GadgetID == MR_TW_CANCEL) done = 1;
                 else if (src->GadgetID == MR_TW_FAVS &&
                          code < mr_twitch_fav_count) {
@@ -408,7 +420,8 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
                     else DisplayBeep(screen);
                 }
                 if (watch) {
-                    if (!mr_twitch_accept(typed, quality, url, url_size)) {
+                    if (!mr_twitch_accept(typed, quality, chat, url,
+                                          url_size)) {
                         DisplayBeep(screen);
                         ActivateGadget(string_gad, w, NULL);
                         continue;
