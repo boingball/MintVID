@@ -49,6 +49,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../core/mr_play_options.h"
+#define MR_TWITCH_OWN_DIALOG   /* twitch_dialog() below is the ReAction one */
 #include "mr_twitch_gui.h"
 #include "../iptv/mr_iptv.h"
 #include "mr_master_options.h"
@@ -1496,6 +1497,151 @@ static void mrg_playlist_handle(mrg_playlist_window *p)
     }
 }
 
+/* Ask for a Twitch channel and a quality over parent. 1 (and the URL in url)
+ * on Watch or Return; 0 on Cancel, the close gadget or Esc (which an active
+ * string gadget swallows, so only once the channel is left). The GadTools
+ * controller's version is mr_twitch_dialog() in mr_twitch_gui.h. */
+static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
+                         const char **why)
+{
+    struct List qualities;
+    Object *channel, *quality, *watch, *cancel;
+    Object *channel_label, *quality_label;
+    Object *buttons = NULL, *layout = NULL, *winobj = NULL;
+    struct Window *w = NULL;
+    struct Requester block;
+    ULONG sigmask = 0, result;
+    UWORD code;
+    int i, blocked = 0, accepted = 0, done = 0;
+
+    *why = "Could not open the Twitch window.";
+    mr_playlist_list_init(&qualities);
+    if (!mr_twitch_channel[0])
+        mr_twitch_prefs_load();
+    for (i = 0; i < MR_TWITCH_Q_COUNT; i++)
+        if (!add_chooser_node(&qualities,
+                              (const char *)mr_twitch_quality_labels[i])) {
+            free_chooser_nodes(&qualities);
+            return 0;
+        }
+
+    channel = (Object *)NewObject(STRING_GetClass(), NULL,
+        GA_ID, MR_TW_STRING, GA_RelVerify, TRUE, GA_TabCycle, TRUE,
+        STRINGA_TextVal, (ULONG)mr_twitch_channel,
+        STRINGA_MaxChars, 80, STRINGA_MinVisible, 26, TAG_DONE);
+    quality = (Object *)NewObject(CHOOSER_GetClass(), NULL,
+        GA_ID, MR_TW_QUALITY, GA_RelVerify, TRUE,
+        CHOOSER_Labels, (ULONG)&qualities,
+        CHOOSER_Selected, (ULONG)mr_twitch_quality, TAG_DONE);
+    watch = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_OK, GA_Text, (ULONG)"Watch",
+        GA_RelVerify, TRUE, TAG_DONE);
+    cancel = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_CANCEL, GA_Text, (ULONG)"Cancel",
+        GA_RelVerify, TRUE, TAG_DONE);
+    channel_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Channel", TAG_DONE);
+    quality_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Quality", TAG_DONE);
+    if (channel && quality && watch && cancel && channel_label &&
+        quality_label)
+        buttons = (Object *)NewObject(LAYOUT_GetClass(), NULL,
+            LAYOUT_Orientation, LAYOUT_ORIENT_HORIZ, LAYOUT_SpaceInner, TRUE,
+            LAYOUT_EvenSize, TRUE,
+            LAYOUT_AddChild, (ULONG)watch,
+            LAYOUT_AddChild, (ULONG)cancel, TAG_DONE);
+    if (buttons)
+        layout = (Object *)NewObject(LAYOUT_GetClass(), NULL,
+            LAYOUT_Orientation, LAYOUT_ORIENT_VERT, LAYOUT_SpaceOuter, TRUE,
+            LAYOUT_SpaceInner, TRUE,
+            LAYOUT_AddChild, (ULONG)channel,
+            CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)channel_label,
+            LAYOUT_AddChild, (ULONG)quality,
+            CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)quality_label,
+            LAYOUT_AddChild, (ULONG)buttons,
+            CHILD_WeightedHeight, 0, TAG_DONE);
+    if (layout)
+        winobj = (Object *)NewObject(WINDOW_GetClass(), NULL,
+            WA_Title, (ULONG)"MintVID Twitch", WA_Activate, TRUE,
+            WA_DepthGadget, TRUE, WA_DragBar, TRUE, WA_CloseGadget, TRUE,
+            WA_CustomScreen, (ULONG)parent->WScreen,
+            WA_IDCMP, IDCMP_GADGETUP | IDCMP_CLOSEWINDOW |
+                      IDCMP_REFRESHWINDOW | IDCMP_VANILLAKEY,
+            WINDOW_RefWindow, (ULONG)parent,
+            WINDOW_Position, WPOS_CENTERWINDOW,
+            WINDOW_ParentGroup, (ULONG)layout, TAG_DONE);
+    if (winobj)
+        w = (struct Window *)RA_OpenWindow(winobj);
+    if (w) {
+        *why = NULL;
+        blocked = mr_twitch_block_parent(parent, &block);
+        GetAttr(WINDOW_SigMask, winobj, &sigmask);
+        ActivateLayoutGadget((struct Gadget *)layout, w, NULL,
+                             (ULONG)channel);
+    } else
+        done = 1;
+
+    while (!done) {
+        Wait(sigmask);
+        while (!done &&
+               (result = RA_HandleInput(winobj, &code)) != WMHI_LASTMSG) {
+            switch (result & WMHI_CLASSMASK) {
+            case WMHI_CLOSEWINDOW:
+                done = 1;
+                break;
+            case WMHI_VANILLAKEY:
+                if ((result & WMHI_KEYMASK) == 27)
+                    done = 1;
+                break;
+            case WMHI_GADGETUP: {
+                ULONG id = result & WMHI_GADGETMASK;
+                if (id == MR_TW_CANCEL)
+                    done = 1;
+                /* Tab also ends the string gadget (code 9); Return is 0. */
+                else if (id == MR_TW_OK ||
+                         (id == MR_TW_STRING && code != 9)) {
+                    ULONG text = 0, selected = 0;
+                    GetAttr(STRINGA_TextVal, channel, &text);
+                    GetAttr(CHOOSER_Selected, quality, &selected);
+                    if (text && mr_twitch_accept((const char *)text,
+                                                 (int)selected, url,
+                                                 url_size))
+                        accepted = done = 1;
+                    else {
+                        DisplayBeep(w->WScreen);
+                        ActivateLayoutGadget((struct Gadget *)layout, w,
+                                             NULL, (ULONG)channel);
+                    }
+                }
+                break;
+            }
+            }
+        }
+    }
+
+    if (blocked)
+        EndRequest(&block, parent);
+    /* Each object belongs to the one it was added to. */
+    if (winobj)
+        DisposeObject(winobj);
+    else if (layout)
+        DisposeObject(layout);
+    else {
+        if (buttons)
+            DisposeObject(buttons);
+        else {
+            if (watch) DisposeObject(watch);
+            if (cancel) DisposeObject(cancel);
+        }
+        if (channel) DisposeObject(channel);
+        if (quality) DisposeObject(quality);
+        if (channel_label) DisposeObject(channel_label);
+        if (quality_label) DisposeObject(quality_label);
+    }
+    free_chooser_nodes(&qualities);
+    return accepted;
+}
+
 static void apply_gui_volume(Object *slider)
 {
     ULONG level = 64;
@@ -2399,7 +2545,7 @@ int main(void)
                 case G_TWITCH: {
                     const char *why = NULL;
                     char url[64];
-                    if (mr_twitch_dialog(window, url, sizeof(url), &why)) {
+                    if (twitch_dialog(window, url, sizeof(url), &why)) {
                         char line[96];
                         snprintf(line, sizeof(line), "Twitch: %s", url + 22);
                         set_info(info, window, line);

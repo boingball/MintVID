@@ -2,7 +2,8 @@
  * MintVID - the controllers' Twitch button (experimental), shared by the
  * ReAction (mrgui.c) and GadTools (mrgui_gadtools.c) controllers.
  *
- * A small GadTools window asks for a channel name and a quality. The
+ * A small window asks for a channel name and a quality: GadTools here, and
+ * a ReAction one in mrgui.c, which defines MR_TWITCH_OWN_DIALOG. The
  * channel becomes https://www.twitch.tv/<channel>, which plays through the
  * normal Play path (mrplay, or mrberry on a PiStorm display), and every
  * Twitch URL a controller plays gets the chosen quality's settings for that
@@ -13,13 +14,16 @@
 
 #include <exec/types.h>
 #include <intuition/intuition.h>
-#include <libraries/gadtools.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/intuition.h>
-#include <proto/gadtools.h>
 #include <string.h>
 #include <stdio.h>
+
+#ifndef MR_TWITCH_OWN_DIALOG
+#include <libraries/gadtools.h>
+#include <proto/gadtools.h>
+#endif
 
 #include "../core/mr_play_options.h"
 
@@ -159,6 +163,31 @@ static void mr_twitch_prefs_save(void)
 
 enum { MR_TW_STRING = 1, MR_TW_QUALITY, MR_TW_OK, MR_TW_CANCEL };
 
+/* Watch or Return: take what was typed. 0 if it isn't a channel. */
+static int mr_twitch_accept(const char *typed, int quality, char *url,
+                            size_t url_size)
+{
+    char channel[MR_TWITCH_CHANNEL_MAX];
+    if (!mr_twitch_clean_channel(typed, channel, sizeof(channel))) return 0;
+    snprintf(url, url_size, "https://www.twitch.tv/%s", channel);
+    strcpy(mr_twitch_channel, channel);
+    if (quality >= 0 && quality < MR_TWITCH_Q_COUNT)
+        mr_twitch_quality = quality;
+    mr_twitch_prefs_save();
+    return 1;
+}
+
+/* An empty requester keeps the controller's window from taking clicks while
+ * the Twitch window is open; they were queued and acted on afterwards. End it
+ * with EndRequest() if this returns 1. */
+static int mr_twitch_block_parent(struct Window *parent,
+                                  struct Requester *block)
+{
+    InitRequester(block);
+    return Request(block, parent) != 0;
+}
+
+#ifndef MR_TWITCH_OWN_DIALOG
 /* Ask for a channel and a quality over parent. 1 (and the URL in url) on
  * Watch or Return; 0 on Cancel, the close gadget or Esc. */
 static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
@@ -170,8 +199,8 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
     struct Gadget *glist = NULL, *g, *string_gad, *quality_gad;
     struct NewGadget ng;
     struct Window *w = NULL;
-    int result = 0, done = 0, quality;
-    char channel[MR_TWITCH_CHANNEL_MAX];
+    struct Requester block;
+    int result = 0, done = 0, blocked = 0, quality;
     UWORD top;
 
     *why = NULL;
@@ -221,6 +250,7 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
                        WA_CloseGadget, TRUE, WA_Activate, TRUE,
                        WA_RMBTrap, TRUE, TAG_DONE);
     if (!w) goto out;
+    blocked = mr_twitch_block_parent(parent, &block);
     GT_RefreshWindow(w, NULL);
     ActivateGadget(string_gad, w, NULL);
 
@@ -245,16 +275,11 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
                     const char *typed =
                         (const char *)((struct StringInfo *)
                                        string_gad->SpecialInfo)->Buffer;
-                    if (!mr_twitch_clean_channel(typed, channel,
-                                                 sizeof(channel))) {
+                    if (!mr_twitch_accept(typed, quality, url, url_size)) {
                         DisplayBeep(screen);
                         ActivateGadget(string_gad, w, NULL);
                         continue;
                     }
-                    snprintf(url, url_size, "https://www.twitch.tv/%s", channel);
-                    strcpy(mr_twitch_channel, channel);
-                    mr_twitch_quality = quality;
-                    mr_twitch_prefs_save();
                     result = 1;
                     done = 1;
                 }
@@ -262,11 +287,13 @@ static int mr_twitch_dialog(struct Window *parent, char *url, size_t url_size,
         }
     }
 out:
+    if (blocked) EndRequest(&block, parent);
     if (w) CloseWindow(w);
     if (glist) FreeGadgets(glist);
     if (vi) FreeVisualInfo(vi);
     if (!result && !done) *why = "Could not open the Twitch window.";
     return result;
 }
+#endif /* !MR_TWITCH_OWN_DIALOG */
 
 #endif /* MR_TWITCH_GUI_H */
