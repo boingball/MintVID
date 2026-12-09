@@ -1379,7 +1379,7 @@ static int build_window(gt_app *app)
     initial_h264 = have_saved_options &&
                    saved_options.h264_performance <= MR_H264_PERF_ADAPTIVE
                  ? (ULONG)saved_options.h264_performance
-                 : (ULONG)MR_H264_PERF_TURBO;
+                 : (ULONG)MR_H264_PERF_ADAPTIVE;
     initial_laced = have_saved_options && saved_options.laced ? TRUE : FALSE;
     initial_scale = have_saved_options
                   ? (saved_options.copper_vdouble ? 2 :

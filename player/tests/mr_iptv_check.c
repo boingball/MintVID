@@ -325,13 +325,13 @@ int main(void) {
     strcpy(launch.url, "https://example.test/live.m3u8?a=1&b=2");
     mr_play_options_default(&options);
     assert(options.c2p == MR_C2P_KALMS);
-    assert(options.h264_performance == MR_H264_PERF_TURBO);
+    assert(options.h264_performance == MR_H264_PERF_ADAPTIVE);
     assert(options.fast_buffer == MR_FAST_BUFFER_AUTO);
     assert(mr_build_player_arguments(args, sizeof(args), &options, launch.url,
                                      NULL, NULL));
     assert(strstr(args, "--aga --kalms-c2p --hls-low --hls-max-width=640"));
-    assert(strstr(args, "--h264-speed=turbo") &&
-           !strstr(args, "--h264-speed=turbogt"));
+    assert(strstr(args, "--h264-speed=adaptive") &&
+           !strstr(args, "--h264-speed=turbo"));
     assert(strstr(args, "\"https://example.test/live.m3u8?a=1&b=2\"\n"));
     options.c2p = MR_C2P_STANDARD;
     assert(mr_build_player_arguments(args, sizeof(args), &options, launch.url,
@@ -375,8 +375,8 @@ int main(void) {
                    "\"https://example.test/live.m3u8?a=1&b=2\"\n"));
     assert(mr_build_player_arguments(args, sizeof(args), &options, launch.url,
                                      NULL, NULL));
-    assert(!strcmp(args, "--fast-buffer=auto --h264-speed=turbo "
-                         "--dv-speed=fast --mpeg2-speed=auto --throughput "
+    assert(!strcmp(args, "--fast-buffer=auto --h264-speed=adaptive "
+                         "--dv-speed=quality --mpeg2-speed=auto --throughput "
                          "--skip-trigger=700 "
                          "\"https://example.test/live.m3u8?a=1&b=2\"\n"));
     options.h264_performance = MR_H264_PERF_AUTO;
@@ -411,8 +411,8 @@ int main(void) {
     assert(mr_build_iptv_arguments(args, sizeof(args), &options));
     assert(strstr(args, "--display aga --c2p kalms --no-laced "
                         "--no-scale-2x --no-copper-vdouble --hls-low"));
-    assert(strstr(args, "--h264-speed=turbo") &&
-           !strstr(args, "--h264-speed=turbogt"));
+    assert(strstr(args, "--h264-speed=adaptive") &&
+           !strstr(args, "--h264-speed=turbo"));
     assert(strstr(args, "--fast-buffer=auto"));
     {
       char *inherited[] = {"iptvgui", "--display", "aga", "--c2p",

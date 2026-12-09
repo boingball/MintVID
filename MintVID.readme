@@ -16,7 +16,8 @@ IPTV and public YouTube playback.
 
 WHAT'S NEW IN 1.5.0 "SMOOTH OPERATOR"
 
-A major upgrade over 1.4. Saved controller settings are reset once.
+A major upgrade over 1.4. Saved controller settings are reset once, and
+the H.264 speed starts on the new Adaptive setting.
 
 Smoother playback on 68030/68060
   - Adaptive video quality: when the CPU falls behind, MintVID steps
@@ -280,10 +281,11 @@ Kalms is the default C2P choice for AGA/HAM playback. If the selected geometry
 or BitMap layout cannot use its CPU-matched converter, MintVID automatically
 falls back to the established graphics.library path. RTG ignores C2P choices.
 
-Turbo is the default H.264 speed. Auto selects the same policy. This one
-chooser is now a general Video Quality (VQ) control: Quality selects each
-codec's own full-quality path, and Balanced/Fast/Turbo/Turbo+ all select
-the fast path for DV and MPEG-1/2 as well as H.264.
+Adaptive is the default H.264 speed (Turbo until 1.4). Auto selects
+Turbo's policy. This one chooser is now a general Video Quality (VQ)
+control: Quality and Adaptive select each codec's own full-quality path,
+and Balanced/Fast/Turbo/Turbo+ all select the fast path for DV and
+MPEG-1/2 as well as H.264.
 
   - Quality: full filtering, no deliberate frame skipping. DV decodes full
     coefficients; MPEG-1/2 decodes every picture including B-frames.
@@ -302,6 +304,9 @@ the fast path for DV and MPEG-1/2 as well as H.264.
     restores the picture, but video keeps moving and audio comes first. For
     streams with no B-frames (YouTube 360p is Baseline), where Turbo has
     nothing to skip.
+  - Adaptive (default): starts at Quality and, only while the CPU falls
+    behind, steps H.264 down through skipping B pictures, Turbo, Smoosh
+    and keyframes only, then back up once it keeps up again.
 
 TurboGT was retired in 1.3.1: its policy had been identical to Turbo's
 since a correctness fix forced every degrading H.264 mode onto the same
