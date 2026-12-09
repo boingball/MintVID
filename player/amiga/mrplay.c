@@ -3623,7 +3623,10 @@ int main(int argc, char **argv)
                    mr_decoder_set_output(&dec, MR_PIX_BGR24, present_w,
                                          present_h) == MR_OK) {
             codec_screen_fmt = MR_PIX_BGR24;
-        } else if (mr_decoder_set_output(&dec, MR_PIX_RGB24, 0, 0) != MR_OK) {
+        } else if (codec == &mr_codec_mjpeg ||
+                   mr_decoder_set_output(&dec, MR_PIX_RGB24, 0, 0) != MR_OK) {
+            /* Motion JPEG decodes on the 68k: its planes and the assembly
+             * converter are quicker than its own RGB24. */
             use_yuv_rgb_queue = 1;
         }
         if (codec_screen_fmt >= 0) {

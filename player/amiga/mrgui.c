@@ -1497,15 +1497,36 @@ static void mrg_playlist_handle(mrg_playlist_window *p)
     }
 }
 
+static void free_twitch_favs(struct List *list)
+{
+    struct Node *node;
+    while ((node = RemHead(list)) != NULL)
+        FreeListBrowserNode(node);
+}
+
+static void fill_twitch_favs(struct List *list)
+{
+    int i;
+    free_twitch_favs(list);
+    for (i = 0; i < mr_twitch_fav_count; i++) {
+        struct Node *node = AllocListBrowserNode(1, LBNA_Column, 0,
+            LBNCA_Text, (ULONG)mr_twitch_favs[i], TAG_DONE);
+        if (!node)
+            return;
+        AddTail(list, node);
+    }
+}
+
 /* Ask for a Twitch channel and a quality over parent. 1 (and the URL in url)
- * on Watch or Return; 0 on Cancel, the close gadget or Esc (which an active
+ * on Watch, Return or a double-clicked favourite; 0 on Cancel, the close gadget or Esc (which an active
  * string gadget swallows, so only once the channel is left). The GadTools
  * controller's version is mr_twitch_dialog() in mr_twitch_gui.h. */
 static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
                          const char **why)
 {
-    struct List qualities;
-    Object *channel, *quality, *watch, *cancel;
+    struct List qualities, favs;
+    Object *channel, *quality, *watch, *cancel, *fav_list, *add, *remove;
+    Object *favs_label, *edit = NULL;
     Object *channel_label, *quality_label;
     Object *buttons = NULL, *layout = NULL, *winobj = NULL;
     struct Window *w = NULL;
@@ -1516,12 +1537,14 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
 
     *why = "Could not open the Twitch window.";
     mr_playlist_list_init(&qualities);
-    if (!mr_twitch_channel[0])
-        mr_twitch_prefs_load();
+    mr_playlist_list_init(&favs);
+    mr_twitch_prefs_load();
+    fill_twitch_favs(&favs);
     for (i = 0; i < MR_TWITCH_Q_COUNT; i++)
         if (!add_chooser_node(&qualities,
                               (const char *)mr_twitch_quality_labels[i])) {
             free_chooser_nodes(&qualities);
+            free_twitch_favs(&favs);
             return 0;
         }
 
@@ -1539,12 +1562,31 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
     cancel = (Object *)NewObject(BUTTON_GetClass(), NULL,
         GA_ID, MR_TW_CANCEL, GA_Text, (ULONG)"Cancel",
         GA_RelVerify, TRUE, TAG_DONE);
+    fav_list = (Object *)NewObject(LISTBROWSER_GetClass(), NULL,
+        GA_ID, MR_TW_FAVS, GA_RelVerify, TRUE,
+        LISTBROWSER_Labels, (ULONG)&favs,
+        LISTBROWSER_AutoFit, TRUE, LISTBROWSER_ShowSelected, TRUE,
+        LISTBROWSER_MinVisible, 6, TAG_DONE);
+    add = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_ADD, GA_Text, (ULONG)"Add",
+        GA_RelVerify, TRUE, TAG_DONE);
+    remove = (Object *)NewObject(BUTTON_GetClass(), NULL,
+        GA_ID, MR_TW_REMOVE, GA_Text, (ULONG)"Remove",
+        GA_RelVerify, TRUE, TAG_DONE);
+    favs_label = (Object *)NewObject(LABEL_GetClass(), NULL,
+        LABEL_Text, (ULONG)"Favourites", TAG_DONE);
     channel_label = (Object *)NewObject(LABEL_GetClass(), NULL,
         LABEL_Text, (ULONG)"Channel", TAG_DONE);
     quality_label = (Object *)NewObject(LABEL_GetClass(), NULL,
         LABEL_Text, (ULONG)"Quality", TAG_DONE);
+    if (add && remove)
+        edit = (Object *)NewObject(LAYOUT_GetClass(), NULL,
+            LAYOUT_Orientation, LAYOUT_ORIENT_HORIZ, LAYOUT_SpaceInner, TRUE,
+            LAYOUT_EvenSize, TRUE,
+            LAYOUT_AddChild, (ULONG)add,
+            LAYOUT_AddChild, (ULONG)remove, TAG_DONE);
     if (channel && quality && watch && cancel && channel_label &&
-        quality_label)
+        quality_label && fav_list && favs_label && edit)
         buttons = (Object *)NewObject(LAYOUT_GetClass(), NULL,
             LAYOUT_Orientation, LAYOUT_ORIENT_HORIZ, LAYOUT_SpaceInner, TRUE,
             LAYOUT_EvenSize, TRUE,
@@ -1558,6 +1600,10 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
             CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)channel_label,
             LAYOUT_AddChild, (ULONG)quality,
             CHILD_WeightedHeight, 0, CHILD_Label, (ULONG)quality_label,
+            LAYOUT_AddChild, (ULONG)fav_list,
+            CHILD_Label, (ULONG)favs_label,
+            LAYOUT_AddChild, (ULONG)edit,
+            CHILD_WeightedHeight, 0,
             LAYOUT_AddChild, (ULONG)buttons,
             CHILD_WeightedHeight, 0, TAG_DONE);
     if (layout)
@@ -1595,11 +1641,50 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
                 break;
             case WMHI_GADGETUP: {
                 ULONG id = result & WMHI_GADGETMASK;
+                /* Tab also ends the string gadget (code 9); Return is 0. */
+                int play = id == MR_TW_OK ||
+                           (id == MR_TW_STRING && code != 9);
                 if (id == MR_TW_CANCEL)
                     done = 1;
-                /* Tab also ends the string gadget (code 9); Return is 0. */
-                else if (id == MR_TW_OK ||
-                         (id == MR_TW_STRING && code != 9)) {
+                else if (id == MR_TW_FAVS) {
+                    ULONG event = 0;
+                    LONG at = -1;
+                    GetAttr(LISTBROWSER_Selected, fav_list, (ULONG *)&at);
+                    GetAttr(LISTBROWSER_RelEvent, fav_list, &event);
+                    if (at >= 0 && at < mr_twitch_fav_count) {
+                        SetGadgetAttrs((struct Gadget *)channel, w, NULL,
+                                       STRINGA_TextVal,
+                                       (ULONG)mr_twitch_favs[at], TAG_DONE);
+                        play = event == LBRE_DOUBLECLICK;
+                    }
+                } else if (id == MR_TW_ADD || id == MR_TW_REMOVE) {
+                    LONG at = -1;
+                    int changed;
+                    if (id == MR_TW_ADD) {
+                        ULONG text = 0;
+                        GetAttr(STRINGA_TextVal, channel, &text);
+                        at = text ? mr_twitch_fav_add((const char *)text) : -1;
+                        changed = at >= 0;
+                    } else {
+                        GetAttr(LISTBROWSER_Selected, fav_list, (ULONG *)&at);
+                        changed = mr_twitch_fav_remove((int)at);
+                        at = -1;
+                    }
+                    if (changed) {
+                        SetGadgetAttrs((struct Gadget *)fav_list, w, NULL,
+                                       LISTBROWSER_Labels, ~0UL, TAG_DONE);
+                        fill_twitch_favs(&favs);
+                        SetGadgetAttrs((struct Gadget *)fav_list, w, NULL,
+                                       LISTBROWSER_Labels, (ULONG)&favs,
+                                       LISTBROWSER_Selected, (ULONG)at,
+                                       at >= 0 ? LISTBROWSER_MakeVisible
+                                               : TAG_IGNORE, (ULONG)at,
+                                       TAG_DONE);
+                        mr_twitch_prefs_save();
+                    } else
+                        DisplayBeep(w->WScreen);
+                }
+                if (play) {
                     ULONG text = 0, selected = 0;
                     GetAttr(STRINGA_TextVal, channel, &text);
                     GetAttr(CHOOSER_Selected, quality, &selected);
@@ -1633,12 +1718,21 @@ static int twitch_dialog(struct Window *parent, char *url, size_t url_size,
             if (watch) DisposeObject(watch);
             if (cancel) DisposeObject(cancel);
         }
+        if (edit)
+            DisposeObject(edit);
+        else {
+            if (add) DisposeObject(add);
+            if (remove) DisposeObject(remove);
+        }
+        if (fav_list) DisposeObject(fav_list);
+        if (favs_label) DisposeObject(favs_label);
         if (channel) DisposeObject(channel);
         if (quality) DisposeObject(quality);
         if (channel_label) DisposeObject(channel_label);
         if (quality_label) DisposeObject(quality_label);
     }
     free_chooser_nodes(&qualities);
+    free_twitch_favs(&favs);
     return accepted;
 }
 

@@ -100,3 +100,24 @@ Twitch sends some channels, such as `atari`, as fragmented MP4 with an `EXT-X-MA
 Host: a recorded ad and stream gave 1624 of 1628 pictures, the missing four at the switch, and the 720 pictures after it match FFmpeg. 500 damaged files ran without memory errors. Emulated 68060: the recording played through the switch with no starvations, and the live channel played over Roadshow/AmiSSL. H.264 only. Byte-range headers are refused. A file whose first moov already has samples still plays only that part. The physical test is pending.
 
 A Codex test process from the morning, `mr_decode .../mbaff.mp4` (PID 177515), was still using a full core after 14 hours. Emulator timings taken on this day ran beside it.
+
+## Smoosh on Twitch, GCC 16, favourites and MJPEG (9 December 2026)
+
+- **Smoosh showed only keyframes on Twitch.** After one dropped picture libavc refused every later one until the next keyframe: 177 refused and 29 shown in one emulated run. `ih264d_dpb_mgr-missing-ref.patch` fixes the reference list, release commands for missing pictures and a wrapped frame_num. Host: 336 drop patterns and 102 AddressSanitizer runs without a refused picture; undropped output is unchanged. Emulated 68060, two 30 s 160p recordings, HAM8, mono, low rate:
+
+  | | Pictures shown | Longest gap |
+  |---|---|---|
+  | Smoosh before | 14 and 16 | 4.0 and 4.5 s |
+  | Smoosh after | 33 and 31 | 1.9 and 1.9 s |
+  | Adaptive after | 23 and 41 | 2.0 and 1.8 s |
+  | Turbo+ | 15 and 15 | 2.0 and 2.0 s |
+
+  None had sound gaps. Other emulators were running during some of these. Judging by the MP2 timings, the emulated 68060 is about 2.2 times slower than Darren's.
+- **060 fast** keeps Smoosh, but Adaptive and Turbo+ in VQ now stand.
+- **GCC 16 crash on the 68030 Workbench.** MintVID, ytgui and iptvgui defined `UtilityBase`, so libnix did not open it, and its startup code called `stricmp()` through NULL.
+- **GCC 16 rc13 hang, not explained.** Its 68020 `mrplay` hung once on `test_cinepak.avi` after opening the display. 6 more boots and 120 plays in one boot passed.
+- **Twitch window.** ReAction in MintVID, GadTools in MintVID-GT, both with up to 32 favourites in `ENV(ARC):MintVID-Twitch`.
+- **MJPEG** decodes to YUV420P. Emulated 68060, `test_mjpeg.avi`: 1620 to 905 ms of decoding. 4:2:2, 4:4:4 and grey files as FFmpeg writes them were, and are, refused for their sampling factors.
+- Turbo labels some pictures with out-of-order timestamps on streams with B-frames. The unpatched libavc does the same. Not investigated.
+
+The physical tests of all this are pending.
