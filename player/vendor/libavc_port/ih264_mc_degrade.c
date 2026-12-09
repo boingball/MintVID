@@ -48,26 +48,70 @@ MR_FORCE_INLINE uint32_t avg_u8x4(uint32_t a, uint32_t b)
     return (a | b) - (((a ^ b) & AVG_MASK) >> 1);
 }
 
+/* Truncating average (a+b)>>1 of four independent unsigned bytes. */
+MR_FORCE_INLINE uint32_t floor_u8x4(uint32_t a, uint32_t b)
+{
+    return (a & b) + (((a ^ b) & AVG_MASK) >> 1);
+}
+
+/*
+ * Every one-axis weighting this module needs is a short chain of the two
+ * averages above, with no rounding difference at all.  For bytes a and b
+ * (checked exhaustively over all 65536 pairs, and against the formulas in
+ * tests/mr_h264_mc_degrade_check.c):
+ *
+ *   (3a + b + 2) >> 2  ==  round(a, floor(a, b))
+ *   (7a + b + 4) >> 3  ==  round(a, floor(a, floor(a, b)))
+ *   (5a + 3b + 4) >> 3 ==  round(a, floor(b, floor(a, b)))
+ *
+ * and the mirrored weights swap a and b.  That keeps four samples in each
+ * register with no lane splitting and no multiplies: about half the
+ * instructions of the two-lane multiply form, which on a 68060 also means
+ * no MULS.L, a pOEP-only instruction.
+ *
+ * weigh_block() below weighs ht rows of `bytes` bytes (a multiple of 4),
+ * each output byte from src[k] and src[k + step]; w is the weight of the
+ * second sample in eighths (1..7), so quarter-sample weights are passed
+ * doubled.  The weight is fixed for the whole block, so the choice is made
+ * once, outside the loops.
+ */
+#define WEIGH_LOOP(EXPR)                                                   \
+    for(row = 0; row < ht; row++, src += src_strd, dst += dst_strd)      \
+        for(c = 0; c < bytes; c += 4)                                     \
+        {                                                                 \
+            uint32_t a = load_u32(src + c), b = load_u32(src + c + step); \
+            uint32_t f = floor_u8x4(a, b);                                \
+            (void)f;                                                      \
+            store_u32(dst + c, (EXPR));                                   \
+        }
+
+static void weigh_block(UWORD8 *src, UWORD8 *dst, WORD32 src_strd,
+                        WORD32 dst_strd, WORD32 step, uint32_t w,
+                        WORD32 ht, WORD32 bytes)
+{
+    WORD32 row, c;
+    switch(w)
+    {
+        case 1: WEIGH_LOOP(avg_u8x4(a, floor_u8x4(a, f))) break;
+        case 2: WEIGH_LOOP(avg_u8x4(a, f)) break;
+        case 3: WEIGH_LOOP(avg_u8x4(a, floor_u8x4(b, f))) break;
+        case 4: WEIGH_LOOP(avg_u8x4(a, b)) break;
+        case 5: WEIGH_LOOP(avg_u8x4(b, floor_u8x4(a, f))) break;
+        case 6: WEIGH_LOOP(avg_u8x4(b, f)) break;
+        case 7: WEIGH_LOOP(avg_u8x4(b, floor_u8x4(b, f))) break;
+        default: break;
+    }
+}
+#undef WEIGH_LOOP
+
 /* Every H.264 prediction block is 4, 8 or 16 samples wide, and chroma's
  * interleaved U/V rows are 2*wd = 4, 8 or 16 bytes - so a row is always a
  * whole number of longwords. */
 MR_FORCE_INLINE void copy_row_u8(UWORD8 *dst, const UWORD8 *src, WORD32 bytes)
 {
     WORD32 c;
-    for(c = 0; c + 4 <= bytes; c += 4)
+    for(c = 0; c < bytes; c += 4)
         store_u32(dst + c, load_u32(src + c));
-    for(; c < bytes; c++)
-        dst[c] = src[c];
-}
-
-MR_FORCE_INLINE void avg_row_u8(UWORD8 *dst, const UWORD8 *a, const UWORD8 *b,
-                                WORD32 bytes)
-{
-    WORD32 c;
-    for(c = 0; c + 4 <= bytes; c += 4)
-        store_u32(dst + c, avg_u8x4(load_u32(a + c), load_u32(b + c)));
-    for(; c < bytes; c++)
-        dst[c] = (UWORD8)((a[c] + b[c] + 1) >> 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -122,30 +166,15 @@ MR_FORCE_INLINE uint32_t chroma_lanes(uint32_t e, uint32_t o, int shift)
     return (((e >> shift) & LANE_MASK) << 8) | ((o >> shift) & LANE_MASK);
 }
 
-/* One axis: dy == 0 (step 2) or dx == 0 (step = stride); w is 1..7. */
+/* One axis: dy == 0 (step 2) or dx == 0 (step = stride); w is 1..7.
+ * The neighbour is a whole sample away (byte k+2 or the next row), so
+ * every byte lane is an independent U or V sample and weigh_block()
+ * applies directly. */
 static void chroma_1d(UWORD8 *src, UWORD8 *dst, WORD32 src_strd,
                       WORD32 dst_strd, WORD32 step, uint32_t w,
                       WORD32 ht, WORD32 wd)
 {
-    const uint32_t inv = 8 - w;
-    const WORD32 groups = wd >> 1;   /* 2*wd bytes, four per group */
-    WORD32 row, g;
-    if(w == 4)
-    {
-        for(row = 0; row < ht; row++, src += src_strd, dst += dst_strd)
-            avg_row_u8(dst, src, src + step, 2 * wd);
-        return;
-    }
-    for(row = 0; row < ht; row++, src += src_strd, dst += dst_strd)
-        for(g = 0; g < groups; g++)
-        {
-            uint32_t a = load_u32(src + 4 * g), b = load_u32(src + 4 * g + step);
-            uint32_t e = inv * ((a >> 8) & LANE_MASK) + w * ((b >> 8) & LANE_MASK)
-                       + UINT32_C(0x00040004);
-            uint32_t o = inv * (a & LANE_MASK) + w * (b & LANE_MASK)
-                       + UINT32_C(0x00040004);
-            store_u32(dst + 4 * g, chroma_lanes(e, o, 3));
-        }
+    weigh_block(src, dst, src_strd, dst_strd, step, w, ht, 2 * wd);
 }
 
 MR_FORCE_INLINE void chroma_h_swar(uint32_t *ev, uint32_t *od,
@@ -273,33 +302,18 @@ static void luma_bilinear(UWORD8 *src, UWORD8 *dst, WORD32 src_strd,
 
     if(dy == 0 || dx == 0)
     {
-        /* One axis only: taps are the next sample in that axis.  Whole and
-         * half-sample offsets keep their exact copy/average fast paths. */
+        /* One axis only: taps are the next sample in that axis.  A whole
+         * sample is a copy; the rest are exact byte-average chains
+         * (weigh_block(), weights in eighths). */
         const WORD32 step = dy == 0 ? 1 : src_strd;
-        const uint32_t w = dy == 0 ? dx : dy, inv = 4 - w;
+        const uint32_t w = dy == 0 ? dx : dy;
         if(w == 0)
         {
             for(row = 0; row < ht; row++, src += src_strd, dst += dst_strd)
                 copy_row_u8(dst, src, wd);
             return;
         }
-        if(w == 2)
-        {
-            for(row = 0; row < ht; row++, src += src_strd, dst += dst_strd)
-                avg_row_u8(dst, src, src + step, wd);
-            return;
-        }
-        for(row = 0; row < ht; row++, src += src_strd, dst += dst_strd)
-            for(g = 0; g < groups; g++)
-            {
-                uint32_t a = load_u32(src + 4 * g), b = load_u32(src + 4 * g + step);
-                uint32_t e = inv * ((a >> 8) & LANE_MASK)
-                           + w * ((b >> 8) & LANE_MASK) + UINT32_C(0x00020002);
-                uint32_t o = inv * (a & LANE_MASK)
-                           + w * (b & LANE_MASK) + UINT32_C(0x00020002);
-                store_u32(dst + 4 * g, (((e >> 2) & LANE_MASK) << 8)
-                                       | ((o >> 2) & LANE_MASK));
-            }
+        weigh_block(src, dst, src_strd, dst_strd, step, 2 * w, ht, wd);
         return;
     }
 
