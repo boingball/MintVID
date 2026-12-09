@@ -25,6 +25,7 @@ typedef unsigned char pj_u8;
 
 typedef struct {
 	pj_u8 valid;
+	pj_u8 built;    /* MintVID: complete, from this picture or an earlier one */
 	pj_u8 bits[16];
 	pj_u8 vals[256];
 	pj_u16 firstCode[16];
@@ -74,7 +75,8 @@ static const int gIdctFix1414 = 362;
 static const int gIdctFix1848 = 473;
 static const int gIdctFix2613 = 669;
 
-static pj_u8 *gJpegData;
+static const pj_u8 *gJpegData;
+static pj_u8 *gJpegOwned;   /* MintVID: the copy to free, if it is ours */
 static unsigned long gJpegSize;
 static unsigned long gPos;
 static unsigned long gScanPos;
@@ -260,6 +262,7 @@ static unsigned char pj_build_huff(PjHuffTable *ht)
 		}
 	}
 	ht->valid = 1;
+	ht->built = 1;
 	return 0;
 }
 
@@ -342,6 +345,7 @@ static unsigned char pj_read_dht(void)
 		int th;
 		int i;
 		int count = 0;
+		const pj_u8 *spec;
 		PjHuffTable *ht;
 		if (tc_th < 0)
 			return PJPG_BAD_DHT_MARKER;
@@ -350,9 +354,22 @@ static unsigned char pj_read_dht(void)
 		if (tc > 1 || th >= PJPG_MAX_TABLES)
 			return PJPG_BAD_DHT_INDEX;
 		ht = &gHuff[tc][th];
-		memset(ht, 0, sizeof(*ht));
+		ht->valid = 0;
 		if (len < 17)
 			return PJPG_BAD_DHT_MARKER;
+		/* MintVID: Motion JPEG repeats its tables in every picture, and
+		 * building them costs more than comparing them. */
+		spec = gJpegData + gPos;
+		if (ht->built && gJpegSize - gPos >= 16u + ht->numVals &&
+			len >= 17 + ht->numVals &&
+			!memcmp(spec, ht->bits, 16) &&
+			!memcmp(spec + 16, ht->vals, ht->numVals)) {
+			ht->valid = 1;
+			gPos += 16u + ht->numVals;
+			len -= 17 + ht->numVals;
+			continue;
+		}
+		memset(ht, 0, sizeof(*ht));
 		for (i = 0; i < 16; i++) {
 			int b = pj_read_byte();
 			if (b < 0)
@@ -550,156 +567,137 @@ static pj_u8 pj_idct_clamp(int x)
 	return (pj_u8)x;
 }
 
-static void pj_idct_block(const int *coef, pj_u8 *out)
+/* MintVID: what the IDCT's result (before its final +128) becomes. Full range
+ * is JPEG's own. The other two are the limited range of video, which the
+ * YUV420P converters expect. The index wraps at +/-2048, far outside what a
+ * sound picture produces, so a damaged one cannot read past the table. */
+#define PJ_RANGE_SIZE 4096
+enum { PJ_FULL, PJ_LUMA, PJ_CHROMA, PJ_RANGES };
+static pj_u8 gRange[PJ_RANGES][PJ_RANGE_SIZE];
+static int gRangeReady;
+
+static void pj_range_init(void)
+{
+	int i;
+	if (gRangeReady)
+		return;
+	for (i = 0; i < PJ_RANGE_SIZE; i++) {
+		int v = pj_idct_clamp((i < PJ_RANGE_SIZE / 2 ? i :
+			i - PJ_RANGE_SIZE) + 128);
+		gRange[PJ_FULL][i] = (pj_u8)v;
+		gRange[PJ_LUMA][i] = (pj_u8)(16 + (v * 219 + 127) / 255);
+		gRange[PJ_CHROMA][i] = (pj_u8)((128 * 255 + (v - 128) * 224 +
+			127) / 255);
+	}
+	gRangeReady = 1;
+}
+
+/* One 8-point AAN pass: inputs i0-i7 to e0-e3 (even half) and o4-o7 (odd).
+ * Written once so that literal zeros for i4-i7 fold away. */
+#define PJ_IDCT_1D(i0, i1, i2, i3, i4, i5, i6, i7) \
+	do { \
+		int t10 = (i0) + (i4), t11 = (i0) - (i4); \
+		int t13 = (i2) + (i6); \
+		int t12 = pj_idct_multiply((i2) - (i6), gIdctFix1414) - t13; \
+		int z13 = (i5) + (i3), z10 = (i5) - (i3); \
+		int z11 = (i1) + (i7), z12 = (i1) - (i7); \
+		int z5 = pj_idct_multiply(z10 + z12, gIdctFix1848); \
+		e0 = t10 + t13; e3 = t10 - t13; \
+		e1 = t11 + t12; e2 = t11 - t12; \
+		o7 = z11 + z13; \
+		o6 = pj_idct_multiply(z10, -gIdctFix2613) + z5 - o7; \
+		o5 = pj_idct_multiply(z11 - z13, gIdctFix1414) - o6; \
+		o4 = pj_idct_multiply(z12, gIdctFix1082) - z5 + o5; \
+	} while (0)
+
+/* cols: bit n set when column n has a coefficient at all; ac: when it has one
+ * below row 0. low_rows: none in rows 4-7. */
+static void pj_idct_block(const int *coef, unsigned cols, unsigned ac,
+	int low_rows, pj_u8 *out, int stride, const pj_u8 *range)
 {
 	int workspace[64];
 	int ctr;
-	const int *inptr = coef;
-	int *wsptr = workspace;
+	int low_cols = !(cols & 0xF0);
+	int e0, e1, e2, e3, o4, o5, o6, o7;
+	const int *in = coef;
+	int *ws = workspace;
 
-	for (ctr = 0; ctr < 8; ctr++) {
-		int tmp0, tmp1, tmp2, tmp3, tmp4, tmp5, tmp6, tmp7;
-		int tmp10, tmp11, tmp12, tmp13;
-		int z5, z10, z11, z12, z13;
+	for (ctr = low_cols ? 4 : 8; ctr > 0; ctr--, in++, ws++, ac >>= 1) {
+		if (!(ac & 1)) {
+			int dcval = in[0];
 
-		if ((inptr[8] | inptr[16] | inptr[24] | inptr[32] |
-			inptr[40] | inptr[48] | inptr[56]) == 0) {
-			int dcval = inptr[0];
-
-			wsptr[0] = dcval;
-			wsptr[8] = dcval;
-			wsptr[16] = dcval;
-			wsptr[24] = dcval;
-			wsptr[32] = dcval;
-			wsptr[40] = dcval;
-			wsptr[48] = dcval;
-			wsptr[56] = dcval;
-			inptr++;
-			wsptr++;
+			ws[0] = dcval;
+			ws[8] = dcval;
+			ws[16] = dcval;
+			ws[24] = dcval;
+			ws[32] = dcval;
+			ws[40] = dcval;
+			ws[48] = dcval;
+			ws[56] = dcval;
 			continue;
 		}
-
-		tmp0 = inptr[0];
-		tmp1 = inptr[16];
-		tmp2 = inptr[32];
-		tmp3 = inptr[48];
-
-		tmp10 = tmp0 + tmp2;
-		tmp11 = tmp0 - tmp2;
-		tmp13 = tmp1 + tmp3;
-		tmp12 = pj_idct_multiply(tmp1 - tmp3, gIdctFix1414) - tmp13;
-		tmp0 = tmp10 + tmp13;
-		tmp3 = tmp10 - tmp13;
-		tmp1 = tmp11 + tmp12;
-		tmp2 = tmp11 - tmp12;
-
-		tmp4 = inptr[8];
-		tmp5 = inptr[24];
-		tmp6 = inptr[40];
-		tmp7 = inptr[56];
-		z13 = tmp6 + tmp5;
-		z10 = tmp6 - tmp5;
-		z11 = tmp4 + tmp7;
-		z12 = tmp4 - tmp7;
-		tmp7 = z11 + z13;
-		tmp11 = pj_idct_multiply(z11 - z13, gIdctFix1414);
-		z5 = pj_idct_multiply(z10 + z12, gIdctFix1848);
-		tmp10 = pj_idct_multiply(z12, gIdctFix1082) - z5;
-		tmp12 = pj_idct_multiply(z10, -gIdctFix2613) + z5;
-		tmp6 = tmp12 - tmp7;
-		tmp5 = tmp11 - tmp6;
-		tmp4 = tmp10 + tmp5;
-
-		wsptr[0] = tmp0 + tmp7;
-		wsptr[56] = tmp0 - tmp7;
-		wsptr[8] = tmp1 + tmp6;
-		wsptr[48] = tmp1 - tmp6;
-		wsptr[16] = tmp2 + tmp5;
-		wsptr[40] = tmp2 - tmp5;
-		wsptr[32] = tmp3 + tmp4;
-		wsptr[24] = tmp3 - tmp4;
-		inptr++;
-		wsptr++;
+		if (low_rows)
+			PJ_IDCT_1D(in[0], in[8], in[16], in[24], 0, 0, 0, 0);
+		else
+			PJ_IDCT_1D(in[0], in[8], in[16], in[24],
+				in[32], in[40], in[48], in[56]);
+		ws[0] = e0 + o7;
+		ws[56] = e0 - o7;
+		ws[8] = e1 + o6;
+		ws[48] = e1 - o6;
+		ws[16] = e2 + o5;
+		ws[40] = e2 - o5;
+		ws[32] = e3 + o4;
+		ws[24] = e3 - o4;
 	}
 
-	wsptr = workspace;
-	for (ctr = 0; ctr < 8; ctr++) {
-		int tmp0, tmp1, tmp2, tmp3, tmp4, tmp5, tmp6, tmp7;
-		int tmp10, tmp11, tmp12, tmp13;
-		int z5, z10, z11, z12, z13;
+	ws = workspace;
+#define PJ_PUT(i, x) out[i] = range[((x) >> (PJ_IDCT_PASS1_BITS + 3)) & \
+	(PJ_RANGE_SIZE - 1)]
+	for (ctr = 0; ctr < 8; ctr++, ws += 8, out += stride) {
+		/* The rounding term of all eight outputs. */
+		int dc = ws[0] + (1 << (PJ_IDCT_PASS1_BITS + 2));
 
-		if ((wsptr[1] | wsptr[2] | wsptr[3] | wsptr[4] |
-			wsptr[5] | wsptr[6] | wsptr[7]) == 0) {
-			pj_u8 dcval = pj_idct_clamp(pj_idct_descale(wsptr[0],
-				PJ_IDCT_PASS1_BITS + 3) + 128);
-
-			out[0] = dcval;
-			out[1] = dcval;
-			out[2] = dcval;
-			out[3] = dcval;
-			out[4] = dcval;
-			out[5] = dcval;
-			out[6] = dcval;
-			out[7] = dcval;
-			wsptr += 8;
-			out += 8;
-			continue;
-		}
-
-		tmp10 = wsptr[0] + wsptr[4];
-		tmp11 = wsptr[0] - wsptr[4];
-		tmp13 = wsptr[2] + wsptr[6];
-		tmp12 = pj_idct_multiply(wsptr[2] - wsptr[6], gIdctFix1414) -
-			tmp13;
-		tmp0 = tmp10 + tmp13;
-		tmp3 = tmp10 - tmp13;
-		tmp1 = tmp11 + tmp12;
-		tmp2 = tmp11 - tmp12;
-
-		z13 = wsptr[5] + wsptr[3];
-		z10 = wsptr[5] - wsptr[3];
-		z11 = wsptr[1] + wsptr[7];
-		z12 = wsptr[1] - wsptr[7];
-		tmp7 = z11 + z13;
-		tmp11 = pj_idct_multiply(z11 - z13, gIdctFix1414);
-		z5 = pj_idct_multiply(z10 + z12, gIdctFix1848);
-		tmp10 = pj_idct_multiply(z12, gIdctFix1082) - z5;
-		tmp12 = pj_idct_multiply(z10, -gIdctFix2613) + z5;
-		tmp6 = tmp12 - tmp7;
-		tmp5 = tmp11 - tmp6;
-		tmp4 = tmp10 + tmp5;
-
-		out[0] = pj_idct_clamp(pj_idct_descale(tmp0 + tmp7,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		out[7] = pj_idct_clamp(pj_idct_descale(tmp0 - tmp7,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		out[1] = pj_idct_clamp(pj_idct_descale(tmp1 + tmp6,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		out[6] = pj_idct_clamp(pj_idct_descale(tmp1 - tmp6,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		out[2] = pj_idct_clamp(pj_idct_descale(tmp2 + tmp5,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		out[5] = pj_idct_clamp(pj_idct_descale(tmp2 - tmp5,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		out[4] = pj_idct_clamp(pj_idct_descale(tmp3 + tmp4,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		out[3] = pj_idct_clamp(pj_idct_descale(tmp3 - tmp4,
-			PJ_IDCT_PASS1_BITS + 3) + 128);
-		wsptr += 8;
-		out += 8;
+		if (low_cols)
+			PJ_IDCT_1D(dc, ws[1], ws[2], ws[3], 0, 0, 0, 0);
+		else
+			PJ_IDCT_1D(dc, ws[1], ws[2], ws[3],
+				ws[4], ws[5], ws[6], ws[7]);
+		PJ_PUT(0, e0 + o7);
+		PJ_PUT(7, e0 - o7);
+		PJ_PUT(1, e1 + o6);
+		PJ_PUT(6, e1 - o6);
+		PJ_PUT(2, e2 + o5);
+		PJ_PUT(5, e2 - o5);
+		PJ_PUT(4, e3 + o4);
+		PJ_PUT(3, e3 - o4);
 	}
+#undef PJ_PUT
 }
 
-static unsigned char pj_decode_block(int ci, pj_u8 *out)
+static void pj_fill_block(pj_u8 *out, int stride, int v)
+{
+	int row;
+	for (row = 0; row < 8; row++, out += stride)
+		memset(out, v, 8);
+}
+
+static unsigned char pj_decode_block(int ci, pj_u8 *out, int stride,
+	const pj_u8 *range)
 {
 	int coef[64];
 	PjComponent *c = &gComp[ci];
+	const PjHuffTable *ht = &gHuff[1][c->ta];
+	const int *quant = gQuant[c->tq];
+	unsigned cols = 1, ac = 0;
+	int high_rows = 0;
+	unsigned int buf;
+	int left;
 	int s;
 	int diff;
+	int dc;
 	int k;
-	if (!gReduce)
-		memset(coef, 0, sizeof(coef));
-	if (!gQuantValid[c->tq] || !gHuff[0][c->td].valid || !gHuff[1][c->ta].valid)
+	if (!gQuantValid[c->tq] || !gHuff[0][c->td].valid || !ht->valid)
 		return PJPG_UNDEFINED_HUFF_TABLE;
 	s = pj_huff_decode(&gHuff[0][c->td]);
 	if (s < 0 || s > 15)
@@ -708,18 +706,43 @@ static unsigned char pj_decode_block(int ci, pj_u8 *out)
 	if (diff < 0)
 		return PJPG_DECODE_ERROR;
 	c->dc = (pj_i16)(c->dc + pj_extend(diff, s));
-	coef[0] = c->dc * gQuant[c->tq][0];
-	k = 1;
-	while (k < 64) {
-		int rs = pj_huff_decode(&gHuff[1][c->ta]);
-		int r;
-		if (rs < 0)
-			return PJPG_DECODE_ERROR;
+	dc = c->dc * quant[0];
+
+	/* The bit buffer stays in registers for the block's other 63. */
+	buf = gBitBuf;
+	left = gBitsLeft;
+#define PJ_REFILL() \
+	do { \
+		gBitBuf = buf; gBitsLeft = left; \
+		pj_fill_bits(); \
+		buf = gBitBuf; left = gBitsLeft; \
+	} while (0)
+	for (k = 1; k < 64; k++) {
+		int rs, r, z;
+		if (left < 16)
+			PJ_REFILL();
+		rs = ht->look[buf >> (32 - PJ_LOOK_BITS)];
+		if (rs) {
+			int len = rs >> 8;
+			if (len > left)
+				return PJPG_DECODE_ERROR;
+			buf <<= len;
+			left -= len;
+			rs &= 0xFF;
+		} else {
+			gBitBuf = buf;
+			gBitsLeft = left;
+			rs = pj_huff_decode(ht);
+			if (rs < 0)
+				return PJPG_DECODE_ERROR;
+			buf = gBitBuf;
+			left = gBitsLeft;
+		}
 		r = rs >> 4;
 		s = rs & 15;
 		if (s == 0) {
 			if (r == 15) {
-				k += 16;
+				k += 15;
 				continue;
 			}
 			break;
@@ -727,19 +750,40 @@ static unsigned char pj_decode_block(int ci, pj_u8 *out)
 		k += r;
 		if (k >= 64)
 			return PJPG_DECODE_ERROR;
-		diff = pj_get_bits(s);
-		if (diff < 0)
-			return PJPG_DECODE_ERROR;
-		if (!gReduce)
-			coef[gZigZag[k]] = pj_extend(diff, s) * gQuant[c->tq][gZigZag[k]];
-		k++;
+		if (left < s) {
+			PJ_REFILL();
+			if (left < s)
+				return PJPG_DECODE_ERROR;
+		}
+		diff = (int)(buf >> (32 - s));
+		buf <<= s;
+		left -= s;
+		if (gReduce)
+			continue;
+		if (diff < 1 << (s - 1))
+			diff += 1 - (1 << s);
+		if (!(ac | (cols & 0xFE)))
+			memset(coef, 0, sizeof(coef));
+		z = gZigZag[k];
+		coef[z] = diff * quant[z];
+		cols |= 1u << (z & 7);
+		if (z >= 8)
+			ac |= 1u << (z & 7);
+		high_rows |= z & 32;
 	}
-	if (gReduce) {
-		pj_u8 dcval = pj_idct_clamp(pj_idct_descale(coef[0], 3) + 128);
+#undef PJ_REFILL
+	gBitBuf = buf;
+	gBitsLeft = left;
 
-		memset(out, dcval, 64);
+	if (!(ac | (cols & 0xFE))) {
+		/* Only the average: reduced output rounds it before the shift of
+		 * 3 that its quantiser scale leaves, the IDCT's is 5. */
+		int v = gReduce ? pj_idct_descale(dc, 3) :
+			pj_idct_descale(dc, PJ_IDCT_PASS1_BITS + 3);
+		pj_fill_block(out, stride, range[v & (PJ_RANGE_SIZE - 1)]);
 	} else {
-		pj_idct_block(coef, out);
+		coef[0] = dc;
+		pj_idct_block(coef, cols, ac, !high_rows, out, stride, range);
 	}
 	return 0;
 }
@@ -908,48 +952,28 @@ static unsigned char pj_parse_jpeg(void)
 	}
 }
 
-unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo,
-	pjpeg_need_bytes_callback_t pNeed_bytes_callback, void *pCallback_data,
-	unsigned char reduce)
+static void pj_start(pjpeg_image_info_t *pInfo, unsigned char reduce)
 {
-	unsigned char tmp[PJPG_IN_CHUNK];
-	unsigned char got;
-	unsigned char status;
-	unsigned long cap = 0;
+	int i;
 	gReduce = reduce ? 1 : 0;
-	if (!pInfo || !pNeed_bytes_callback)
-		return PJPG_NOT_JPEG;
 	pjpeg_decode_free();
+	pj_range_init();
 	memset(pInfo, 0, sizeof(*pInfo));
 	memset(gQuantValid, 0, sizeof(gQuantValid));
-	memset(gHuff, 0, sizeof(gHuff));
+	/* MintVID: the tables themselves stay, for pj_read_dht() to reuse. */
+	for (i = 0; i < PJPG_MAX_TABLES; i++)
+		gHuff[0][i].valid = gHuff[1][i].valid = 0;
 	memset(gComp, 0, sizeof(gComp));
 	gJpegSize = 0;
 	gPos = 0;
 	gMcuIndex = 0;
 	gRestartInterval = 0;
 	gAppTransform = -1;
-	for (;;) {
-		status = pNeed_bytes_callback(tmp, sizeof(tmp), &got, pCallback_data);
-		if (status)
-			return PJPG_STREAM_READ_ERROR;
-		if (!got)
-			break;
-		if (gJpegSize + got > cap) {
-			unsigned long newCap = cap ? cap * 2 : 4096;
-			pj_u8 *p;
-			while (newCap < gJpegSize + got)
-				newCap *= 2;
-			p = (pj_u8 *)realloc(gJpegData, newCap);
-			if (!p)
-				return PJPG_NOTENOUGHMEM;
-			gJpegData = p;
-			cap = newCap;
-		}
-		memcpy(gJpegData + gJpegSize, tmp, got);
-		gJpegSize += got;
-	}
-	status = pj_parse_jpeg();
+}
+
+static unsigned char pj_open(pjpeg_image_info_t *pInfo)
+{
+	unsigned char status = pj_parse_jpeg();
 	if (status)
 		return status;
 	pInfo->m_width = gWidth;
@@ -976,6 +1000,115 @@ unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo,
 	return 0;
 }
 
+unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo,
+	pjpeg_need_bytes_callback_t pNeed_bytes_callback, void *pCallback_data,
+	unsigned char reduce)
+{
+	unsigned char tmp[PJPG_IN_CHUNK];
+	unsigned char got;
+	unsigned long cap = 0;
+	if (!pInfo || !pNeed_bytes_callback)
+		return PJPG_NOT_JPEG;
+	pj_start(pInfo, reduce);
+	for (;;) {
+		if (pNeed_bytes_callback(tmp, sizeof(tmp), &got, pCallback_data))
+			return PJPG_STREAM_READ_ERROR;
+		if (!got)
+			break;
+		if (gJpegSize + got > cap) {
+			unsigned long newCap = cap ? cap * 2 : 4096;
+			pj_u8 *p;
+			while (newCap < gJpegSize + got)
+				newCap *= 2;
+			p = (pj_u8 *)realloc(gJpegOwned, newCap);
+			if (!p)
+				return PJPG_NOTENOUGHMEM;
+			gJpegOwned = p;
+			gJpegData = p;
+			cap = newCap;
+		}
+		memcpy(gJpegOwned + gJpegSize, tmp, got);
+		gJpegSize += got;
+	}
+	return pj_open(pInfo);
+}
+
+unsigned char pjpeg_decode_init_mem(pjpeg_image_info_t *pInfo,
+	const unsigned char *data, unsigned long size)
+{
+	if (!pInfo || !data)
+		return PJPG_NOT_JPEG;
+	pj_start(pInfo, 0);
+	gJpegData = data;
+	gJpegSize = size;
+	return pj_open(pInfo);
+}
+
+/* The restart marker due before this MCU, if any. */
+static unsigned char pj_begin_mcu(void)
+{
+	if (gMcuIndex >= gMcuPerRow * gMcuPerCol)
+		return PJPG_NO_MORE_BLOCKS;
+	if (gRestartInterval && gRestartLeft == 0)
+		return pj_consume_restart();
+	return 0;
+}
+
+static void pj_end_mcu(void)
+{
+	gMcuIndex++;
+	if (gRestartInterval)
+		gRestartLeft--;
+}
+
+unsigned char pjpeg_decode_mcu_yuv420(unsigned char *y, int y_stride,
+	unsigned char *cb, unsigned char *cr, int c_stride)
+{
+	unsigned char status = pj_begin_mcu();
+	int bx, by, ci;
+	if (status)
+		return status;
+	if (gNumComps == 4)
+		return PJPG_UNSUPPORTED_COLORSPACE;
+	for (by = 0; by < gComp[0].v; by++)
+		for (bx = 0; bx < gComp[0].h; bx++) {
+			status = pj_decode_block(0, y + by * 8 * y_stride + bx * 8,
+				y_stride, gRange[PJ_LUMA]);
+			if (status)
+				return status;
+		}
+	for (ci = 1; ci < 3; ci++) {
+		pj_u8 *out = ci == 1 ? cb : cr;
+		pj_u8 block[64];
+		const pj_u8 *p = block;
+		int hstep = gComp[0].h == 2 ? 1 : 2;
+		int vstep = gComp[0].v == 2 ? 1 : 2;
+		int x, row;
+		if (gNumComps == 1) {
+			for (row = 0; row < 4; row++)
+				memset(out + row * c_stride, 128, 4);
+			continue;
+		}
+		if (hstep == 1 && vstep == 1) {
+			status = pj_decode_block(ci, out, c_stride, gRange[PJ_CHROMA]);
+			if (status)
+				return status;
+			continue;
+		}
+		/* More chroma than 4:2:0 has: average it down. */
+		status = pj_decode_block(ci, block, 8, gRange[PJ_CHROMA]);
+		if (status)
+			return status;
+		for (row = 0; row < 8; row += vstep, p += 8 * vstep, out += c_stride)
+			for (x = 0; x < 8; x += hstep)
+				out[hstep == 2 ? x >> 1 : x] = (pj_u8)((p[x] +
+					p[x + hstep - 1] + p[x + 8 * (vstep - 1)] +
+					p[x + 8 * (vstep - 1) + hstep - 1] + 2) >> 2);
+	}
+	pj_end_mcu();
+	return 0;
+}
+
 unsigned char pjpeg_decode_mcu(void)
 {
 	pj_u8 yBlocks[4][64];
@@ -983,15 +1116,12 @@ unsigned char pjpeg_decode_mcu(void)
 	pj_u8 crBlock[64];
 	int bx, by, i;
 	unsigned char status;
-	if (gMcuIndex >= gMcuPerRow * gMcuPerCol)
-		return PJPG_NO_MORE_BLOCKS;
-	if (gRestartInterval && gRestartLeft == 0) {
-		status = pj_consume_restart();
-		if (status)
-			return status;
-	}
+	const pj_u8 *full = gRange[PJ_FULL];
+	status = pj_begin_mcu();
+	if (status)
+		return status;
 	if (gNumComps == 1) {
-		status = pj_decode_block(0, gMCUBufR);
+		status = pj_decode_block(0, gMCUBufR, 8, full);
 		if (status)
 			return status;
 	} else if (gNumComps == 4) {
@@ -1002,7 +1132,7 @@ unsigned char pjpeg_decode_mcu(void)
 		 * first three components are the inverted CMY carried as YCbCr, so run
 		 * the YCbCr->RGB step first and treat its output as C,M,Y. */
 		for (i = 0; i < 4; i++) {
-			status = pj_decode_block(i, yBlocks[i]);
+			status = pj_decode_block(i, yBlocks[i], 8, full);
 			if (status)
 				return status;
 		}
@@ -1024,15 +1154,15 @@ unsigned char pjpeg_decode_mcu(void)
 		int bi = 0;
 		for (by = 0; by < gComp[0].v; by++) {
 			for (bx = 0; bx < gComp[0].h; bx++) {
-				status = pj_decode_block(0, yBlocks[bi++]);
+				status = pj_decode_block(0, yBlocks[bi++], 8, full);
 				if (status)
 					return status;
 			}
 		}
-		status = pj_decode_block(1, cbBlock);
+		status = pj_decode_block(1, cbBlock, 8, full);
 		if (status)
 			return status;
-		status = pj_decode_block(2, crBlock);
+		status = pj_decode_block(2, crBlock, 8, full);
 		if (status)
 			return status;
 		pj_colour_init();
@@ -1045,16 +1175,14 @@ unsigned char pjpeg_decode_mcu(void)
 					gMCUBufG + bi * 64, gMCUBufB + bi * 64);
 			}
 	}
-	gMcuIndex++;
-	if (gRestartInterval)
-		gRestartLeft--;
+	pj_end_mcu();
 	return 0;
 }
 
 void pjpeg_decode_free(void)
 {
-	if (gJpegData) {
-		free(gJpegData);
-		gJpegData = 0;
-	}
+	free(gJpegOwned);
+	gJpegOwned = 0;
+	gJpegData = 0;
+	gJpegSize = 0;
 }

@@ -56,6 +56,16 @@ unsigned char pjpeg_decode_init(pjpeg_image_info_t *pInfo,
     unsigned char reduce);
 unsigned char pjpeg_decode_mcu(void);
 
+/* MintVID: the same for a JPEG already in memory, which must stay there until
+ * the last MCU; nothing is copied. */
+unsigned char pjpeg_decode_init_mem(pjpeg_image_info_t *pInfo,
+    const unsigned char *data, unsigned long size);
+/* MintVID: instead of pjpeg_decode_mcu(), write the next MCU as limited-range
+ * YUV420P: m_MCUWidth x m_MCUHeight bytes at y, half that each way at cb and
+ * cr. Not for four-component (CMYK) JPEGs. */
+unsigned char pjpeg_decode_mcu_yuv420(unsigned char *y, int y_stride,
+    unsigned char *cb, unsigned char *cr, int c_stride);
+
 /* Releases the whole-file buffer pjpeg_decode_init() allocated to hold the
  * source JPEG.  pjpeg_decode_init() only frees the *previous* session's
  * buffer (so it can keep decoding a session already in progress), so the
