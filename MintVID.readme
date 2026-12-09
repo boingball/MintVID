@@ -35,7 +35,8 @@ Smoother playback on 68030/68060
   - MPEG-1/2 pictures are shown at their presentation time. The first
     picture appears while the sound is still buffering.
   - The C2P list names Kalms as the fastest choice.
-  - New MintVID020 drawer for 68020 machines.
+  - An optional MintVID020 drawer for 68020 machines (untested on
+    real hardware; 68030 or better is still recommended).
 
 Files and streams
   - Matroska: pick the audio track, use chapters, resume where you left
@@ -354,9 +355,9 @@ RECOMMENDED STARTING POINTS
   PiStorm/Emu68: MintVID040, RTG (Half) and Turbo VQ for YouTube 360p.
   Smoosh keeps high-motion scenes moving if Turbo falls behind.
 
-  Live HLS/IPTV: start with All Frames and a low-resolution variant. For direct
-  mrplay use --live-resync after a live stall; --net-queue=24 is a deeper
-  read-ahead choice when free Fast RAM allows it.
+  Live HLS/IPTV: start with All Frames and a low-resolution variant. For
+  direct mrplay use --live-resync after a live stall; --net-queue=24 is a
+  deeper read-ahead choice when free Fast RAM allows it.
 
 Keep the complete release drawer together. The AmigaGuide manual is
 MintVID.guide beside the binaries; MintVID.guide.info supplies its Workbench
@@ -372,9 +373,9 @@ then play the result on the Amiga. Timeline seeking (cursor left/right,
 QuickTime MOV/MP4 files; AVI, MKV, and network/live sources don't have a
 keyframe index yet, so cursor-right stays a fast-forward toggle there instead.
 Cursor up/down adjust the volume, and once playback starts, the
-controller's Info: field - and, on RTG (CGX/P96), the video window's own title
-bar - mirrors a live H:MM:SS/M:SS playhead so you can see where a seek actually
-landed.
+controller's Info: field - and, on RTG (CGX/P96), the video window's own
+title bar - mirrors a live H:MM:SS/M:SS playhead so you can see where a seek
+actually landed.
 
 INSTALLATION
 
