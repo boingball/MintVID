@@ -3,8 +3,7 @@ Author:       Darren Banfi (boingball)
 Uploader:     boingball@gmail.com
 Type:         gfx/show
 Version:      1.5.0
-Requires:     68030+; util/libs/AmiSSL-v5-OS3.lha for online features;
-              PiStorm player: Emu68 and gpu_mem=64+ in config.txt
+Requires:     68030+, util/libs/AmiSSL-v5-OS3.lha (online), Emu68 (PiStorm)
 Architecture: m68k-amigaos >= 3.0.0
 
 Description:
