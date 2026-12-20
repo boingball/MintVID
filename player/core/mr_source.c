@@ -95,8 +95,10 @@ static int starts_nocase(const char *s, const char *prefix)
 
 int mr_source_is_url(const char *path)
 {
+    /* (a YouTube DASH pair, "mrdash:VIDEO|AUDIO", is two HTTPS streams) */
     return path && (starts_nocase(path, "http://") ||
-                    starts_nocase(path, "https://"));
+                    starts_nocase(path, "https://") ||
+                    starts_nocase(path, MR_YOUTUBE_DASH_PREFIX));
 }
 
 mr_source *mr_source_create(void *ctx, size_t len,

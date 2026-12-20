@@ -134,6 +134,31 @@ static int make_adts(mr_fmp4 *f, const mr_audio_info *a)
     return 1;
 }
 
+/* An audio-only stream's moov: just the AAC track. */
+static mr_status read_audio_moov(mr_fmp4 *f, uint8_t *moov, uint32_t len)
+{
+    mr_mov parsed;
+    int first = !f->audio.valid;
+    (void)mr_mov_open_header(&parsed, moov, len);   /* (no video: "EFORMAT") */
+    if (!parsed.audio.valid || parsed.audio.format_tag != MR_AUDIO_FORMAT_AAC ||
+        !make_adts(f, &parsed.audio)) {
+        if (first) mr_source_set_error("only AAC sound is supported in DASH audio");
+        mr_mov_close(&parsed);
+        return MR_EUNSUPPORTED;
+    }
+    read_track_ids(f, moov, len);
+    read_defaults(f, moov, len);
+    f->video_track.id = 0;
+    if (first) {
+        f->header = parsed;
+        f->audio = parsed.audio;
+        f->audio.config_len = 0;                     /* packets carry ADTS  */
+    } else {
+        mr_mov_close(&parsed);
+    }
+    return f->audio_track.id ? MR_OK : MR_EFORMAT;
+}
+
 /* Take up a moov. The first also defines what the player sees; its header
  * stays allocated because the decoder borrows its configuration. */
 static mr_status read_moov(mr_fmp4 *f, uint8_t *moov, uint32_t len)
@@ -337,18 +362,22 @@ static mr_status next_top_box(mr_fmp4 *f)
         if (len > FMP4_HEADER_MAX) return MR_EFORMAT;
         if (type == BOX('m','o','o','v')) {
             uint8_t *moov = (uint8_t *)malloc(len ? len : 1);
-            int first = !f->video.valid;
+            int first = f->audio_only ? !f->audio.valid : !f->video.valid;
             if (!moov) return MR_ENOMEM;
             if (!mr_source_read_at(f->source, start + header, moov, len)) {
                 free(moov);
                 return FMP4_END;
             }
-            st = read_moov(f, moov, len);
+            st = f->audio_only ? read_audio_moov(f, moov, len)
+                               : read_moov(f, moov, len);
             /* The first header owns its bytes from here on. */
-            if (first && f->header.video.valid) f->header.metadata = moov;
+            if (first && (f->audio_only ? f->header.audio.valid
+                                        : f->header.video.valid))
+                f->header.metadata = moov;
             else free(moov);
         } else {
-            if (!f->video.valid) return MR_EFORMAT;
+            if (!(f->audio_only ? f->audio.valid : f->video.valid))
+                return MR_EFORMAT;
             if (!reserve(&f->scratch, &f->scratch_cap, len + 1)) return MR_ENOMEM;
             if (!mr_source_read_at(f->source, start + header, f->scratch, len))
                 return FMP4_END;
@@ -386,6 +415,20 @@ mr_status mr_fmp4_open_source(mr_fmp4 *f, mr_source *source, size_t len)
         }
     }
     return MR_OK;
+}
+
+mr_status mr_fmp4_open_audio_source(mr_fmp4 *f, mr_source *source, size_t len)
+{
+    unsigned boxes;
+    memset(f, 0, sizeof *f);
+    f->source = source;
+    f->len = len;
+    f->audio_only = 1;
+    for (boxes = 0; boxes < 64 && !f->audio.valid; boxes++) {
+        mr_status st = next_top_box(f);
+        if (st != MR_OK) return st == FMP4_END ? MR_EFORMAT : st;
+    }
+    return f->audio.valid && f->audio_track.id ? MR_OK : MR_EFORMAT;
 }
 
 static mr_status video_packet(mr_fmp4 *f, const mr_fmp4_sample *s, mr_packet *pkt)

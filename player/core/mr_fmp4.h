@@ -49,9 +49,13 @@ typedef struct {
     size_t        packet_cap, scratch_cap;
     mr_video_info video;
     mr_audio_info audio;
+    int           audio_only;     /* a stream of AAC alone (YouTube's DASH) */
 } mr_fmp4;
 
 mr_status mr_fmp4_open_source(mr_fmp4 *f, mr_source *source, size_t len);
+/* The same for a stream with an AAC track and no video: YouTube serves its
+ * DASH sound on its own, beside a video-only stream (see mr_demux.c). */
+mr_status mr_fmp4_open_audio_source(mr_fmp4 *f, mr_source *source, size_t len);
 mr_status mr_fmp4_next_packet(mr_fmp4 *f, mr_packet *pkt);
 void      mr_fmp4_rewind(mr_fmp4 *f);
 void      mr_fmp4_close(mr_fmp4 *f);

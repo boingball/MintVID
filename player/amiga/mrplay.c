@@ -3214,6 +3214,8 @@ int main(int argc, char **argv)
             printf("YouTube: recorded muxed HLS found; Low selects its lowest variant\n");
         else if (youtube_kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_720P)
             printf("YouTube: progressive 720p MP4 found\n");
+        else if (youtube_kind == MR_YOUTUBE_MEDIA_DASH)
+            printf("YouTube: separate video and sound streams found\n");
         else
             printf("YouTube: progressive 360p MP4 found\n");
         /* A recorded YouTube URL is finite. The GUI enables
@@ -3335,8 +3337,7 @@ int main(int argc, char **argv)
     if (dx) {
         size_t actual_buffer = mr_demux_source_buffer_capacity(dx);
         printf("streaming %s from %s\n", mr_demux_container_name(dx),
-               !strncmp(media_path, "http://", 7) ||
-               !strncmp(media_path, "https://", 8) ? "network" : "disk");
+               mr_source_is_url(media_path) ? "network" : "disk");
         if (http_options.preload_small &&
             (!strncmp(media_path, "http://", 7) || !strncmp(media_path, "https://", 8)))
             printf("HTTP preload: %s\n",

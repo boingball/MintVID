@@ -4,6 +4,17 @@
 
 ### Added
 
+- **YouTube videos with no muxed MP4 play again.** Since December 2026
+  YouTube no longer offers a combined picture-and-sound MP4 for much
+  major-label music (most Christmas songs, for one): every video failed with
+  "YouTube returned no compatible live HLS or muxed MP4". MintVID now asks
+  YouTube's iOS client for its separate H.264 video and AAC sound streams
+  and plays the two together: 144p on Quality Low, 360p otherwise (720p
+  when chosen and offered). Each stream reads about 40 seconds at a time,
+  because YouTube refuses one request for more than about a minute of it.
+  Videos that still have a muxed MP4 play from it as before; Android is now
+  asked twice rather than six times before the others are tried.
+
 - **Twitch live channels (experimental).** Give MintVID a channel address,
   `https://www.twitch.tv/<channel>`, from the Shell or the IPTV
   controller's Open URL. It asks Twitch for a playback token as Twitch's
