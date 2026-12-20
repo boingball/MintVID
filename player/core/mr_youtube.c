@@ -12,6 +12,7 @@
 #include "mr_source.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define YOUTUBE_PAGE_MAX (4UL * 1024 * 1024)
@@ -30,7 +31,13 @@
 #define YOUTUBE_ANDROID_VERSION "21.08.266"
 /* About half of the ANDROID replies to one recorded video said OK but left
  * out every muxed format, at random. Asking again usually gets them. */
-#define YOUTUBE_ANDROID_TRIES 6
+#define YOUTUBE_ANDROID_TRIES 2
+/* The iOS client still gives direct (no n= challenge) links to the separate
+ * video and sound streams when the others are refused or offer no muxed MP4
+ * at all, as for much major-label music since December 2026. */
+#define YOUTUBE_IOS_VERSION "20.10.4"
+#define YOUTUBE_IOS_UA \
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 #define YOUTUBE_ANDROID_UA \
     "com.google.android.youtube/21.08.266 (Linux; U; Android 11) gzip"
 #define YOUTUBE_ANDROID_VR_VERSION "1.65.10"
@@ -236,6 +243,7 @@ int mr_youtube_media_http_options_init(mr_http_options *out,
     if (!mr_youtube_http_options_init(&resolved, base)) return 0;
     if (g_last_kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_360P ||
         g_last_kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_720P ||
+        g_last_kind == MR_YOUTUBE_MEDIA_DASH ||
         g_last_kind == MR_YOUTUBE_MEDIA_HLS_VOD) {
         if (!mr_http_options_init(out, g_last_media_ua, YOUTUBE_REFERER))
             return 0;
@@ -463,6 +471,89 @@ static int extract_progressive_itag(const char *json, unsigned wanted_itag,
     return 0;
 }
 
+/* The URL of an adaptiveFormats entry with this itag, if its type contains
+ * both needles and it is a direct googlevideo link without an n challenge. */
+static int extract_adaptive_itag(const char *json, unsigned wanted_itag,
+                                 const char *need1, const char *need2,
+                                 char *out, size_t out_size)
+{
+    static const char key[] = "\"adaptiveFormats\"";
+    const char *p, *end;
+    if (!json || !out || out_size < 2) return 0;
+    out[0] = '\0';
+    end = json + strlen(json);
+    p = json;
+    while ((p = strstr(p, key)) != NULL) {
+        const char *array, *array_end;
+        p += sizeof key - 1;
+        array = skip_json_space(p, end);
+        if (array >= end || *array++ != ':') continue;
+        array = skip_json_space(array, end);
+        if (array >= end || *array != '[') continue;
+        array_end = json_compound_end(array, end, '[', ']');
+        if (!array_end) return 0;
+        p = array + 1;
+        while (p < array_end - 1) {
+            const char *object_end, *itag, *mime, *media_url;
+            char mime_text[160];
+            p = skip_json_space(p, array_end - 1);
+            if (p >= array_end - 1) break;
+            if (*p != '{') {
+                const char *next = json_value_end(p, array_end - 1);
+                if (!next) return 0;
+                p = next;
+                if (p < array_end - 1 && *p == ',') p++;
+                continue;
+            }
+            object_end = json_compound_end(p, array_end, '{', '}');
+            if (!object_end) return 0;
+            itag = json_object_field(p, object_end, "itag");
+            mime = json_object_field(p, object_end, "mimeType");
+            media_url = json_object_field(p, object_end, "url");
+            if (itag && strtoul(itag, NULL, 10) == wanted_itag &&
+                mime && decode_json_string(mime, mime_text, sizeof mime_text) &&
+                strstr(mime_text, need1) && strstr(mime_text, need2) &&
+                media_url && decode_json_string(media_url, out, out_size) &&
+                googlevideo_url(out) && !url_has_n_parameter(out))
+                return 1;
+            p = object_end;
+            if (p < array_end - 1 && *p == ',') p++;
+        }
+        p = array_end;
+    }
+    out[0] = '\0';
+    return 0;
+}
+
+int mr_youtube_extract_dash(const char *json, int low, int prefer_720p,
+                            char *out, size_t out_size)
+{
+    /* H.264 in MP4: 144p, 240p, 360p, 480p, 720p. Wanted first, then the
+     * nearest smaller, then larger. */
+    static const unsigned low_order[] = { 160, 133, 134, 135, 136 };
+    static const unsigned normal_order[] = { 134, 133, 160, 135, 136 };
+    static const unsigned hd_order[] = { 136, 135, 134, 133, 160 };
+    const unsigned *order = low ? low_order : prefer_720p ? hd_order : normal_order;
+    static char video[MR_HTTP_URL_MAX], audio[MR_HTTP_URL_MAX];
+    unsigned i;
+    size_t need;
+    if (!out || out_size < 2) return 0;
+    out[0] = '\0';
+    for (i = 0; i < 5; i++)
+        if (extract_adaptive_itag(json, order[i], "video/mp4", "avc1",
+                                  video, sizeof video))
+            break;
+    if (i == 5) return 0;
+    /* AAC-LC 44.1 kHz (140); HE-AAC (139) needs SBR, which the decoder
+     * lacks, so it is not used. */
+    if (!extract_adaptive_itag(json, 140, "audio/mp4", "mp4a.40.2", audio, sizeof audio))
+        return 0;
+    need = sizeof MR_YOUTUBE_DASH_PREFIX - 1 + strlen(video) + 1 + strlen(audio) + 1;
+    if (need > out_size) return 0;
+    snprintf(out, out_size, "%s%s|%s", MR_YOUTUBE_DASH_PREFIX, video, audio);
+    return 1;
+}
+
 int mr_youtube_extract_progressive(const char *json, int prefer_720p,
                                    char *out, size_t out_size,
                                    mr_youtube_media_kind *kind)
@@ -574,6 +665,43 @@ static int try_player_media(const char *api_url,
     g_last_client = client;
     g_last_media_ua = media_ua;
     g_last_kind = *kind;
+    return 1;
+}
+
+/* The iOS client: separate video and sound streams (DASH), for videos with
+ * no muxed MP4 left. Returns 1 with out set to the "mrdash:" pair. */
+static int try_ios_dash(const char *api_url, const char *video_id, int low,
+                        int prefer_720p, char *out, size_t out_size,
+                        mr_youtube_media_kind *kind)
+{
+    mr_http_options ios_options;
+    char json[640], *reply = NULL;
+    size_t reply_len = 0;
+    int n, ok;
+    n = snprintf(json, sizeof json,
+                 "{\"videoId\":\"%s\",\"contentCheckOk\":true,"
+                 "\"racyCheckOk\":true,\"context\":{\"client\":{"
+                 "\"clientName\":\"IOS\",\"clientVersion\":\"%s\","
+                 "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\","
+                 "\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\","
+                 "\"hl\":\"en\",\"gl\":\"GB\"}}}",
+                 video_id, YOUTUBE_IOS_VERSION);
+    if (n <= 0 || (size_t)n >= sizeof json) return 0;
+    if (!mr_http_options_init(&ios_options, YOUTUBE_IOS_UA, YOUTUBE_REFERER))
+        return 0;
+    mr_http_progress("YouTube: asking for separate video and sound...");
+    if (!mr_http_post_json(api_url, &ios_options, json, &reply, &reply_len,
+                           YOUTUBE_PAGE_MAX))
+        return 0;
+    (void)reply_len;
+    ok = mr_youtube_extract_dash(reply, low, prefer_720p, out, out_size);
+    mr_free(reply);
+    if (!ok) return 0;
+    g_last_client = "IOS";
+    g_last_media_ua = YOUTUBE_IOS_UA;
+    g_last_kind = MR_YOUTUBE_MEDIA_DASH;
+    *kind = g_last_kind;
+    printf("YouTube: no muxed MP4; IOS supplied separate video and sound\n");
     return 1;
 }
 
@@ -775,6 +903,12 @@ static int resolve_media(const char *url,
                                   fallback_media, sizeof fallback_media);
     else if (result < 0) saw_n_challenge = 1;
 
+    /* Nothing muxed so far: the separate streams iOS offers. */
+    if (!have_fallback &&
+        try_ios_dash(api_url, video_id, options && options->hls_low, prefer_720p,
+                     out, out_size, kind))
+        return 1;
+
     /* Prefer the embedded WEB client next for embeddable public streams; its
      * thirdParty context identifies a genuine external embed origin. Live HLS
      * currently does not require a GVS Proof-of-Origin token, so a later media
@@ -858,7 +992,8 @@ int mr_youtube_resolve_mp4_fallback(const char *url,
 {
     return resolve_media(url, options, out, out_size, kind, 1) &&
            (*kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_360P ||
-            *kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_720P);
+            *kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_720P ||
+            *kind == MR_YOUTUBE_MEDIA_DASH);
 }
 
 int mr_youtube_resolve_live(const char *url,

@@ -6,7 +6,7 @@
 #include <string.h>
 
 static int failures;
-static int mock_mode, mock_gets, mock_safari, mock_android;
+static int mock_mode, mock_gets, mock_safari, mock_android, mock_ios;
 
 static int fake_youtube(const char *url, const mr_http_options *options,
                         const char *post_json, unsigned char **out,
@@ -44,9 +44,9 @@ static int fake_youtube(const char *url, const mr_http_options *options,
                    "manifest.googlevideo.com/vod/index.m3u8\"}}";
     } else if (post_json && strstr(post_json, "\"clientName\":\"ANDROID\"")) {
         mock_android++;
-        /* 6: OK without formats twice, then complete. 7: never complete.
-         * 8: refused. */
-        if (mock_mode == 7 || (mock_mode == 6 && mock_android < 3))
+        /* 6: OK without formats once, then complete. 7 and 9: never
+         * complete. 8: refused. */
+        if (mock_mode == 7 || mock_mode == 9 || (mock_mode == 6 && mock_android < 2))
             body = "{\"playabilityStatus\":{\"status\":\"OK\"},"
                    "\"streamingData\":{\"expiresInSeconds\":\"21540\"}}";
         else if (mock_mode == 8)
@@ -55,6 +55,16 @@ static int fake_youtube(const char *url, const mr_http_options *options,
                "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, "
                "mp4a.40.2\\\"\",\"url\":\"https://r1.googlevideo.com/"
                "mp4\"}]}}";
+    } else if (post_json && strstr(post_json, "\"clientName\":\"IOS\"")) {
+        mock_ios++;
+        /* 9: the separate streams only (as for much music since 12/2026) */
+        if (mock_mode == 9)
+            body = "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                   "\"streamingData\":{\"adaptiveFormats\":["
+                   "{\"itag\":134,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D401E\\\"\","
+                   "\"url\":\"https://r3.googlevideo.com/v360\"},"
+                   "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\","
+                   "\"url\":\"https://r3.googlevideo.com/a140\"}]}}";
     }
     if (!body) return 0;
     *out_len = strlen(body);
@@ -297,22 +307,65 @@ int main(int argc, char **argv)
            mock_gets == 1 && mock_safari == 0 && mock_android == 1,
            "360p setting retains existing Android request order");
     base_options.hls_low = 0;
-    for (mock_mode = 6; mock_mode <= 8; mock_mode++) {
+    for (mock_mode = 6; mock_mode <= 9; mock_mode++) {
         int ok;
-        mock_android = 0;
+        mock_android = mock_ios = 0;
         ok = mr_youtube_resolve_media(
             "https://www.youtube.com/watch?v=abcdefghijk", &base_options,
             out, sizeof out, &media_kind);
         if (mock_mode == 6)
-            expect(ok && mock_android == 3 &&
+            expect(ok && mock_android == 2 && mock_ios == 0 &&
                    media_kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_360P,
                    "OK reply without formats is asked again");
+        else if (mock_mode == 9)
+            expect(ok && mock_android == 2 && mock_ios == 1 &&
+                   media_kind == MR_YOUTUBE_MEDIA_DASH &&
+                   !strcmp(out, "mrdash:https://r3.googlevideo.com/v360|"
+                                "https://r3.googlevideo.com/a140"),
+                   "no muxed MP4 anywhere: iOS's separate streams");
         else
-            expect(!ok && mock_android == (mock_mode == 7 ? 6 : 1),
-                   mock_mode == 7 ? "empty replies stop after six tries"
+            expect(!ok && mock_android == (mock_mode == 7 ? 2 : 1),
+                   mock_mode == 7 ? "empty replies stop after two tries"
                                   : "a refused video is not asked again");
     }
     mr_http_set_fetch_override(NULL);
+
+    {
+        /* Picking the DASH pair: the wanted size, the nearest, never a
+         * link with an n challenge, and only AAC-LC sound. */
+        const char *dash =
+            "{\"streamingData\":{\"adaptiveFormats\":["
+            "{\"itag\":160,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D400C\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/v144\"},"
+            "{\"itag\":134,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D401E\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/v360?n=abc\"},"
+            "{\"itag\":133,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D400D\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/v240\"},"
+            "{\"itag\":243,\"mimeType\":\"video/webm; codecs=\\\"vp9\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/vp9\"},"
+            "{\"itag\":139,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.5\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/a139\"},"
+            "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/a140\"}]}}";
+        const char *he_only =
+            "{\"streamingData\":{\"adaptiveFormats\":["
+            "{\"itag\":160,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D400C\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/v144\"},"
+            "{\"itag\":139,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.5\\\"\","
+            "\"url\":\"https://r1.googlevideo.com/a139\"}]}}";
+        expect(mr_youtube_extract_dash(dash, 1, 0, out, sizeof out) &&
+               !strcmp(out, "mrdash:https://r1.googlevideo.com/v144|"
+                            "https://r1.googlevideo.com/a140"),
+               "DASH Low: 144p video, AAC-LC sound");
+        expect(mr_youtube_extract_dash(dash, 0, 0, out, sizeof out) &&
+               !strcmp(out, "mrdash:https://r1.googlevideo.com/v240|"
+                            "https://r1.googlevideo.com/a140"),
+               "DASH 360p with an n challenge: the nearest smaller, 240p");
+        expect(!mr_youtube_extract_dash(he_only, 0, 0, out, sizeof out),
+               "DASH with only HE-AAC sound is refused");
+        expect(!mr_youtube_extract_dash(dash, 0, 0, out, 40),
+               "DASH pair too long for the buffer is refused");
+    }
 
     if (failures) return 1;
     puts("YouTube resolver checks passed");

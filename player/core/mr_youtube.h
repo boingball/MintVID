@@ -31,8 +31,21 @@ typedef enum mr_youtube_media_kind {
     MR_YOUTUBE_MEDIA_HLS,
     MR_YOUTUBE_MEDIA_PROGRESSIVE_360P,
     MR_YOUTUBE_MEDIA_PROGRESSIVE_720P,
-    MR_YOUTUBE_MEDIA_HLS_VOD
+    MR_YOUTUBE_MEDIA_HLS_VOD,
+    /* Separate H.264 video and AAC sound streams (fragmented MP4), for the
+     * videos YouTube offers no muxed MP4 for (much major-label music). The
+     * resolved "URL" is MR_YOUTUBE_DASH_PREFIX "VIDEO|AUDIO", which
+     * mr_demux_open_file_ex() opens as one container. */
+    MR_YOUTUBE_MEDIA_DASH
 } mr_youtube_media_kind;
+
+#define MR_YOUTUBE_DASH_PREFIX "mrdash:"
+
+/* Pick the DASH pair from a player JSON reply: H.264 video in MP4 (144p
+ * for Low, 720p when preferred and offered, else 360p, the nearest offered
+ * otherwise) and AAC-LC sound. Exposed for deterministic host tests. */
+int mr_youtube_extract_dash(const char *json, int low, int prefer_720p,
+                            char *out, size_t out_size);
 
 /* Name and kind used by the most recent successful resolution. */
 const char *mr_youtube_last_client(void);

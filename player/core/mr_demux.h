@@ -78,7 +78,10 @@ typedef enum {
     MR_CONTAINER_RAW_MPEG4,
     MR_CONTAINER_MKV,
     MR_CONTAINER_MPEG_ES,
-    MR_CONTAINER_FMP4
+    MR_CONTAINER_FMP4,
+    /* Two fragmented MP4 streams, one of video and one of sound, played
+     * together: YouTube's DASH formats (see mr_youtube.h, "mrdash:"). */
+    MR_CONTAINER_DASH
 } mr_container;
 
 typedef struct mr_demux mr_demux;
