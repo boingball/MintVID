@@ -748,6 +748,58 @@ static int try_dash_client(const dash_client *client, const char *api_url,
     return 1;
 }
 
+/* The anonymous visitor ID, kept from one video to the next as a browser's
+ * cookie is. YouTube treats an ID the same way for as long as it is used:
+ * most play every video whole, others have every video cut off (HTTP 403)
+ * after 30-40 s. The player saves it, and forgets one that was cut off. */
+static char g_saved_visitor[MR_YOUTUBE_VISITOR_MAX];
+static char g_used_visitor[MR_YOUTUBE_VISITOR_MAX];
+
+static int visitor_valid(const char *visitor)
+{
+    size_t n = 0;
+    if (!visitor) return 0;
+    for (; visitor[n]; n++)                 /* base64 and %XX: goes into JSON */
+        if (!strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                    "0123456789-_+/=%", visitor[n]))
+            return 0;
+    return n > 0 && n < MR_YOUTUBE_VISITOR_MAX;
+}
+
+void mr_youtube_set_visitor(const char *visitor)
+{
+    snprintf(g_saved_visitor, sizeof g_saved_visitor, "%s",
+             visitor_valid(visitor) ? visitor : "");
+}
+
+const char *mr_youtube_last_visitor(void)
+{
+    return g_used_visitor;
+}
+
+/* VISIONOS with the kept ID, or the page's own if there is none or it is no
+ * longer accepted. */
+static int try_visionos(const char *api_url, const char *video_id,
+                        const char *page_visitor, int low, int prefer_720p,
+                        char *out, size_t out_size,
+                        mr_youtube_media_kind *kind)
+{
+    const char *ids[2];
+    int i;
+    ids[0] = g_saved_visitor;
+    ids[1] = page_visitor;
+    for (i = 0; i < 2; i++) {
+        if (!*ids[i] || (i && !strcmp(ids[0], ids[1]))) continue;
+        if (try_dash_client(&visionos_client, api_url, video_id, ids[i], low,
+                            prefer_720p, out, out_size, kind)) {
+            snprintf(g_used_visitor, sizeof g_used_visitor, "%s", ids[i]);
+            printf("YouTube: %s visitor ID\n", i ? "new" : "kept");
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Remembers the first muxed 360p fallback seen while still searching for a
  * requested 720p+ stream, so a later client offering real 720p is not
  * short-circuited by an earlier client's 360p-only response. */
@@ -784,7 +836,7 @@ static int resolve_media(const char *url,
     char *html = NULL;
     size_t html_len = 0;
     char video_id[12], api_key[80], client_version[64];
-    static char visitor[600];     /* the page's anonymous visitor ID */
+    static char visitor[MR_YOUTUBE_VISITOR_MAX];  /* the page's own ID   */
     char api_url[256], json[1024];
     int is_live, low = options && options->hls_low;
     char fallback_media[MR_HTTP_URL_MAX];
@@ -795,6 +847,7 @@ static int resolve_media(const char *url,
     int n, ok, result, saw_n_challenge = 0;
     int prefer_720p = skip_hls ? 0 : options_prefer_720p(options);
     g_last_client = "";
+    g_used_visitor[0] = '\0';
     g_last_media_ua = YOUTUBE_BROWSER_UA;
     g_last_kind = MR_YOUTUBE_MEDIA_NONE;
     if (kind) *kind = MR_YOUTUBE_MEDIA_NONE;
@@ -850,7 +903,7 @@ static int resolve_media(const char *url,
     if (!extract_config_string(html, "VISITOR_DATA", visitor, sizeof visitor) &&
         !extract_config_string(html, "visitorData", visitor, sizeof visitor))
         visitor[0] = '\0';
-    if (strpbrk(visitor, "\"\\")) visitor[0] = '\0';     /* goes into JSON */
+    if (!visitor_valid(visitor)) visitor[0] = '\0';
     is_live = strstr(html, "\"isLive\":true") != NULL;
     mr_free(html);
     html = NULL;
@@ -864,10 +917,10 @@ static int resolve_media(const char *url,
     /* Low wants 144p, and 720p is wanted when asked for: only the separate
      * streams have either now. A muxed MP4, one connection instead of two,
      * is still first choice for 360p. */
-    if ((low || prefer_720p) && !is_live && *visitor &&
+    if ((low || prefer_720p) && !is_live &&
         !(options && options->youtube_prefer_muxed) &&
-        try_dash_client(&visionos_client, api_url, video_id, visitor, low,
-                        prefer_720p, out, out_size, kind))
+        try_visionos(api_url, video_id, visitor, low, prefer_720p,
+                     out, out_size, kind))
         return 1;
     /* The WEB client with a Safari identity can expose YouTube's original
      * muxed H.264/AAC HLS (itag 91 at 144p). Only Low tries this extra request;
@@ -933,10 +986,10 @@ static int resolve_media(const char *url,
 
     /* No muxed MP4 there: the separate streams, for the whole video. Before
      * ANDROID_VR, whose muxed MP4 the media server now often refuses. */
-    if (!have_fallback && !is_live && *visitor &&
+    if (!have_fallback && !is_live &&
         ((!low && !prefer_720p) || (options && options->youtube_prefer_muxed)) &&
-        try_dash_client(&visionos_client, api_url, video_id, visitor, low,
-                        prefer_720p, out, out_size, kind))
+        try_visionos(api_url, video_id, visitor, low, prefer_720p,
+                     out, out_size, kind))
         return 1;
 
     /* Android VR still exposes the classic muxed 360p MP4 on many public

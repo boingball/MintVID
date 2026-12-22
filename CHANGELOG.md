@@ -9,9 +9,11 @@
   MintVID now asks a client whose links cover the whole video, passing on
   the anonymous visitor ID that comes with every watch page. Quality Low
   plays 144p and 720p plays 720p wherever YouTube has them; 360p still uses
-  the muxed MP4 when there is one. YouTube still cuts some sessions off at
-  random (about one in four when tested); the message says to play the video
-  again.
+  the muxed MP4 when there is one. YouTube cuts every
+  video off after 30-40 seconds for about one visitor ID in three, and plays
+  them whole for the rest, so MintVID keeps its ID from one video to the
+  next (`ENVARC:MintVID.visitor`), as a browser keeps a cookie, and takes a
+  new one only after a cut-off. If that happens, play the video again.
 - **The playing time no longer flashes over the picture in RTG full screen.**
   It was the window's title, painted over the video once a second and wiped
   off by the next frame. A window still shows it in its title bar.
