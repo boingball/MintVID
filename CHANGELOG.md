@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A YouTube video cut off part way no longer says "video ended".** For
+  the videos played from separate video and sound streams, YouTube stops
+  serving them after about the first minute unless the player has a
+  "proof of origin" token, which only YouTube's own apps and browsers can
+  make. MintVID read that refusal (HTTP 403) as the end of the file. It now
+  stops with a message saying why. Any fragmented MP4 of known length whose
+  download fails part way is reported the same way instead of ending
+  quietly.
+- **PiStorm (mrberry) explains YouTube videos it can't play.** When YouTube
+  offers a video only as separate video and sound streams, mrberry tried to
+  open the pair as a file name. It now says plainly that it can't play
+  those yet, and the controller shows the reason instead of "Could not open
+  the stream".
+
 ### Added
 
 - **YouTube videos with no muxed MP4 play again.** Since December 2026

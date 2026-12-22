@@ -50,6 +50,7 @@ typedef struct {
     mr_video_info video;
     mr_audio_info audio;
     int           audio_only;     /* a stream of AAC alone (YouTube's DASH) */
+    int           read_failed;    /* stopped by a failed read, not its end  */
 } mr_fmp4;
 
 mr_status mr_fmp4_open_source(mr_fmp4 *f, mr_source *source, size_t len);

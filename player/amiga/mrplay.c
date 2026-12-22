@@ -6363,7 +6363,17 @@ drain_decoded_output:
     }
 
     shutdown_checkpoint(want_time, "begin");
-    player_status(MR_PLAYER_STATE_ENDED, codec->name, "stream ended");
+    {
+        /* A stream the server stopped serving is not "ended": say why
+         * (YouTube cuts some videos off after about a minute). */
+        const char *why = !quit ? mr_demux_failure(dx) : NULL;
+        if (why) {
+            printf("%s\n", why);
+            player_status(MR_PLAYER_STATE_ERROR, codec->name, why);
+        } else {
+            player_status(MR_PLAYER_STATE_ENDED, codec->name, "stream ended");
+        }
+    }
     shutdown_checkpoint(want_time, "free video queue");
     { int qi; for (qi = 0; qi < VIDEO_QUEUE_CAP; qi++) free(vq[qi].rgb); }
     shutdown_checkpoint(want_time, "close audio decoder");
