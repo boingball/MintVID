@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Separate video and sound streams (YouTube's DASH), through MintVID's
-demuxer and mrberry's: all packets, in time order, and a server that stops
-serving part way (HTTP 403) must be reported, not taken for the end."""
+demuxer and mrberry's: all packets, in time order, read forward only, and a
+server that stops serving part way (HTTP 403) must be reported, not taken for
+the end."""
 import http.server
 import os
 import re
@@ -16,6 +17,7 @@ SECONDS = 12
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     refuse_from = None           # fraction of the file, None = serve it all
+    asked = []                   # (file, first byte) of every request
 
     def log_message(self, *args):
         pass
@@ -28,6 +30,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         first = int(m.group(1)) if m else 0
         last = min(int(m.group(2)) if m and m.group(2) else len(data) - 1,
                    len(data) - 1)
+        self.asked.append((self.path.split("?")[0], first))
         if self.refuse_from is not None and first >= len(data) * self.refuse_from:
             self.send_response(403)
             self.send_header("Content-Length", "0")
@@ -103,6 +106,23 @@ def main():
         for tool in tools:
             lines = run(tool, base + "v.mp4")
             assert sum(l.startswith("V ") for l in lines) == 25 * SECONDS, tool
+
+        # Fragments larger than the HTTP buffer keeps behind the reader, as at
+        # 720p: nothing may be asked for twice. (The mdat header used to be
+        # read after its pictures, which fetched megabytes again.)
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=%d,noise=alls=40:"
+               "allf=t" % SECONDS, "-c:v", "libx264", "-preset", "ultrafast",
+               "-g", "100", "-b:v", "8M", "-minrate", "8M", "-maxrate", "8M",
+               "-bufsize", "8M", "-pix_fmt", "yuv420p", *frag,
+               os.path.join(root, "big.mp4"))
+        assert os.path.getsize(os.path.join(root, "big.mp4")) > 6 << 20
+        for tool in tools:
+            Handler.asked.clear()
+            lines = run(tool, "mrdash:%s|%s" % (url("big.mp4"), url("a.mp4")))
+            assert sum(l.startswith("V ") for l in lines) == 25 * SECONDS, tool
+            for name in ("/big.mp4", "/a.mp4"):
+                at = [first for n, first in Handler.asked if n == name]
+                assert at == sorted(set(at)), (tool, name, "read again", at)
 
         Handler.refuse_from = 0.4
         cut = [run(t, pair) for t in tools]

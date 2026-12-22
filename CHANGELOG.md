@@ -25,6 +25,11 @@
 - **A video cut off part way no longer says "video ended".** When the server
   refuses the rest (HTTP 403) or a download of known length fails, MintVID
   and `mrberry` stop with a message saying why.
+- **720p no longer freezes every 15-35 seconds and then races to catch up.**
+  In fragmented MP4, MintVID read each fragment's data header only after
+  playing the fragment. At 720p that was too far back for the network buffer,
+  so an 8-byte read opened a new connection and fetched up to 4 MB again
+  (7.5 seconds on a PiStorm). It is now read in order.
 - **The playing time no longer flashes over the picture in RTG full screen.**
   It was the window's title, painted over the video once a second and wiped
   off by the next frame. A window still shows it in its title bar.

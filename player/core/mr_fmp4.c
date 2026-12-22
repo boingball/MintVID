@@ -344,6 +344,30 @@ static void clear_samples(mr_fmp4 *f)
     f->audio_track.count = f->audio_track.cursor = 0;
 }
 
+/* Step over the mdat that follows a moof now, while its header is the next
+ * thing in the stream. Left until its samples have been played, it lies a
+ * whole fragment back: over 600 KB at 720p, which the HTTP buffer no longer
+ * holds, so that one 8-byte read reconnected and fetched megabytes again. A
+ * header that cannot be read here is simply met by next_top_box() later. */
+static void skip_mdat_header(mr_fmp4 *f)
+{
+    uint8_t head[16];
+    uint64_t size;
+    if (f->len != MR_SOURCE_LEN_UNKNOWN &&
+        (f->cursor > f->len || f->len - f->cursor < sizeof head))
+        return;
+    if (!mr_source_read_at(f->source, f->cursor, head, 8) ||
+        mr_rb32(head + 4) != BOX('m','d','a','t'))
+        return;
+    size = mr_rb32(head);
+    if (size == 1) {
+        if (!mr_source_read_at(f->source, f->cursor + 8, head + 8, 8)) return;
+        size = rb64(head + 8);
+        if (size < 16) return;
+    }
+    if (size >= 8 && size <= 0x7fffffffu) f->cursor += (size_t)size;
+}
+
 /* Read one top-level box. */
 static mr_status next_top_box(mr_fmp4 *f)
 {
@@ -393,6 +417,7 @@ static mr_status next_top_box(mr_fmp4 *f)
             clear_samples(f);
             st = read_moof(f, f->scratch, len, start);
             if (st != MR_OK) clear_samples(f);
+            else skip_mdat_header(f);
         }
     }
     return st;
