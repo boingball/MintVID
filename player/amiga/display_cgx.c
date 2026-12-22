@@ -1132,6 +1132,12 @@ static void cgx_status(void *h, const char *text)
     SetWindowTitles(s->win, (CONST_STRPTR)s->title, (CONST_STRPTR)~0UL);
 }
 
+static void cgx_clock(void *h, const char *text)
+{
+    cgx_state *s = (cgx_state *)h;
+    if (s && !s->fullscreen) cgx_status(h, text);
+}
+
 static void cgx_subtitle(void *h, const char *text)
 {
     cgx_state *s = h;
@@ -1196,6 +1202,7 @@ const display_backend backend_cgx = {
     .poll = cgx_poll,
     .close = cgx_close,
     .status = cgx_status,
+    .clock = cgx_clock,
     .subtitle = cgx_subtitle,
     .wait_mask = cgx_wait_mask,
     .toggle_fullscreen = cgx_toggle_fullscreen,

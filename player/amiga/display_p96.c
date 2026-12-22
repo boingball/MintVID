@@ -1239,6 +1239,12 @@ static void p96_status(void *h, const char *text)
     SetWindowTitles(s->win, (CONST_STRPTR)s->title, (CONST_STRPTR)~0UL);
 }
 
+static void p96_clock(void *h, const char *text)
+{
+    p96_state *s = (p96_state *)h;
+    if (s && !s->fullscreen) p96_status(h, text);
+}
+
 static void p96_subtitle(void *h, const char *text)
 {
     p96_state *s = h;
@@ -1295,6 +1301,7 @@ const display_backend backend_p96 = {
     .poll = p96_poll,
     .close = p96_close,
     .status = p96_status,
+    .clock = p96_clock,
     .subtitle = p96_subtitle,
     .wait_mask = p96_wait_mask,
     .toggle_fullscreen = p96_toggle_fullscreen,

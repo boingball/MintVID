@@ -648,6 +648,11 @@ void display_set_status(amiga_display *d, const char *text)
     if (d && d->be->status) d->be->status(d->h, text);
 }
 
+void display_set_clock(amiga_display *d, const char *text)
+{
+    if (d && d->be->clock) d->be->clock(d->h, text);
+}
+
 void display_close(amiga_display *d)
 {
     if (!d) return;

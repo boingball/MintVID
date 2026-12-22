@@ -429,7 +429,7 @@ static void player_prepare_playing_status(const char *codec, const char *text)
 /* Folds an "H:MM:SS"/"M:SS" playhead onto the end of the fixed stream
  * description and republishes it (live only, see player_status_live()) for
  * the IPTV/YouTube/main controllers' status line, and onto the video
- * window's own title bar via display_set_status() - so the playhead is
+ * window's own title bar via display_set_clock() - so the playhead is
  * visible even with the controller window elsewhere. Throttled to about
  * once a second of the video's own timeline, so this is a once-a-second
  * string format plus a Forbid()/Permit() and one SetWindowTitles(), not a
@@ -471,8 +471,9 @@ static void player_update_position(amiga_display *disp, int64_t pts_us)
      * the first place) and harmless if a transient message (Buffering...,
      * Seeking...) is showing - this only ever runs right after a frame was
      * actually presented, which by definition means any such stall already
-     * cleared, so there is nothing to clobber. */
-    display_set_status(disp, title);
+     * cleared, so there is nothing to clobber. Not shown in fullscreen, where
+     * it would flash over the picture. */
+    display_set_clock(disp, title);
 }
 
 static uint64_t monotonic_us(void);

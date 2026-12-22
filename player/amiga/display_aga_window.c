@@ -572,6 +572,7 @@ const display_backend backend_aga_window = {
     .poll = aw_poll,
     .close = aw_close,
     .status = aw_status,
+    .clock = aw_status,             /* always a window */
     .wait_mask = aw_wait_mask,
     .supports_indexed = aw_supports_indexed,
     .show_indexed = aw_show_indexed,

@@ -736,6 +736,7 @@ check-http: mr_decode mr_youtube_check mr_source_buffer_check
 	    && test -d tests/assets/ref_mp42 \
 	    || sh tests/gen_assets.sh
 	sh tests/run_http_check.sh ./mr_decode http
+	python3 tests/check_http_range_keep.py ./mr_decode
 
 mr_http_resume_check: tests/mr_http_resume_check.c $(CORE) $(HEADERS) | check-libavc
 	$(CC) $(CFLAGS) -DMR_HTTP_HAVE_OPENSSL \

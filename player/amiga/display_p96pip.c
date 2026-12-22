@@ -1706,6 +1706,12 @@ static void p96pip_status(void *h, const char *text)
     SetWindowTitles(s->win, (CONST_STRPTR)s->title, (CONST_STRPTR)~0UL);
 }
 
+static void p96pip_clock(void *h, const char *text)
+{
+    p96pip_state *s = (p96pip_state *)h;
+    if (s && !s->fullscreen) p96pip_status(h, text);
+}
+
 static void p96pip_close(void *h)
 {
     p96pip_state *s = (p96pip_state *)h;
@@ -1738,6 +1744,7 @@ const display_backend backend_p96pip = {
     .poll = p96pip_poll,
     .close = p96pip_close,
     .status = p96pip_status,
+    .clock = p96pip_clock,
     .wait_mask = p96pip_wait_mask,
     .toggle_fullscreen = p96pip_toggle_fullscreen,
     .supports_yuv422 = p96pip_supports_yuv422

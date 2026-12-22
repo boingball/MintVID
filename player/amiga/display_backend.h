@@ -48,6 +48,11 @@ typedef struct {
     /* Optional: show a short status string (NULL/empty restores the normal
      * title). Backends may leave this NULL. */
     void  (*status)(void *handle, const char *text);
+    /* Optional: the playing time, once a second, for a window's title bar.
+     * A fullscreen backend must not show it: Intuition paints a borderless
+     * window's title straight over the picture, and the next frame wipes it
+     * off again, so it flashes (at 720p, where no black bar hides it). */
+    void  (*clock)(void *handle, const char *text);
     void  (*subtitle)(void *handle, const char *text);
     /* Optional: signal bits a caller may Wait() on to wake for backend events. */
     ULONG (*wait_mask)(void *handle);

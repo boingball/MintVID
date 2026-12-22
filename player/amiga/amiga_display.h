@@ -349,6 +349,8 @@ unsigned long display_wait_mask(amiga_display *d);
  * "" restores the normal title. On the CGX backend this updates the window
  * title; backends without a status surface ignore it. */
 void display_set_status(amiga_display *d, const char *text);
+/* The playing time in the window's title bar; nothing in fullscreen. */
+void display_set_clock(amiga_display *d, const char *text);
 
 void display_close(amiga_display *d);
 

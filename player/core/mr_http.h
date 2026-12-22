@@ -52,6 +52,9 @@ typedef struct mr_http_options {
      * response to about playback speed when the URL's n= challenge is not
      * solved; every new request starts at full speed. Zero: one response. */
     size_t range_chunk_bytes;
+    /* YouTube: this player cannot play separate video and sound streams, so
+     * take a muxed MP4 of any size before them. */
+    int youtube_prefer_muxed;
     /* Sent as "Client-ID:" when set (Twitch's public player API). Empty:
      * no such header, as before. */
     char client_id[64];
