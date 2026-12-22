@@ -14,6 +14,8 @@
   still uses the muxed MP4 when there is one. No account or login is used.
 - **The same on a PiStorm.** `mrberry` plays the separate streams too, at up
   to 720p on the VideoCore. It also plays fragmented MP4 files and streams.
+  Tested on an A600 PiStorm over WiFi. The separate Pi 4/CM4 decoder
+  (`videocodec.library`, in `mrplay`) has not been tested with these yet.
 - **The visitor ID is kept between videos** (`ENVARC:MintVID.visitor`), as a
   browser keeps a cookie. YouTube cuts every video off after 30-40 seconds
   for about one ID in three and plays them whole for the rest, so MintVID
