@@ -32,12 +32,6 @@
 /* About half of the ANDROID replies to one recorded video said OK but left
  * out every muxed format, at random. Asking again usually gets them. */
 #define YOUTUBE_ANDROID_TRIES 2
-/* The iOS client still gives direct (no n= challenge) links to the separate
- * video and sound streams when the others are refused or offer no muxed MP4
- * at all, as for much major-label music since December 2026. */
-#define YOUTUBE_IOS_VERSION "20.10.4"
-#define YOUTUBE_IOS_UA \
-    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 #define YOUTUBE_ANDROID_UA \
     "com.google.android.youtube/21.08.266 (Linux; U; Android 11) gzip"
 #define YOUTUBE_ANDROID_VR_VERSION "1.65.10"
@@ -160,6 +154,7 @@ int mr_youtube_http_options_init(mr_http_options *out,
         out->hls_max_height = base->hls_max_height;
         out->hls_max_fps = base->hls_max_fps;
         out->source_buffer_bytes = base->source_buffer_bytes;
+        out->youtube_prefer_muxed = base->youtube_prefer_muxed;
     }
     return 1;
 }
@@ -471,11 +466,19 @@ static int extract_progressive_itag(const char *json, unsigned wanted_itag,
     return 0;
 }
 
+static int object_contains(const char *p, const char *end, const char *want)
+{
+    size_t n = strlen(want);
+    for (; p + n <= end; p++)
+        if (*p == '"' && !memcmp(p, want, n)) return 1;
+    return 0;
+}
+
 /* The URL of an adaptiveFormats entry with this itag, if its type contains
  * both needles and it is a direct googlevideo link without an n challenge. */
-static int extract_adaptive_itag(const char *json, unsigned wanted_itag,
-                                 const char *need1, const char *need2,
-                                 char *out, size_t out_size)
+static int extract_adaptive_track(const char *json, unsigned wanted_itag,
+                                  const char *need1, const char *need2,
+                                  int any_track, char *out, size_t out_size)
 {
     static const char key[] = "\"adaptiveFormats\"";
     const char *p, *end;
@@ -514,7 +517,10 @@ static int extract_adaptive_itag(const char *json, unsigned wanted_itag,
                 mime && decode_json_string(mime, mime_text, sizeof mime_text) &&
                 strstr(mime_text, need1) && strstr(mime_text, need2) &&
                 media_url && decode_json_string(media_url, out, out_size) &&
-                googlevideo_url(out) && !url_has_n_parameter(out))
+                googlevideo_url(out) && !url_has_n_parameter(out) &&
+                (any_track || (!object_contains(p, object_end, "\"isDrc\":true") &&
+                               !object_contains(p, object_end,
+                                                "\"audioIsDefault\":false"))))
                 return 1;
             p = object_end;
             if (p < array_end - 1 && *p == ',') p++;
@@ -523,6 +529,18 @@ static int extract_adaptive_itag(const char *json, unsigned wanted_itag,
     }
     out[0] = '\0';
     return 0;
+}
+
+/* The video's own sound track rather than a dubbed or volume-levelled copy
+ * under the same itag, if there is a choice. */
+static int extract_adaptive_itag(const char *json, unsigned wanted_itag,
+                                 const char *need1, const char *need2,
+                                 char *out, size_t out_size)
+{
+    return extract_adaptive_track(json, wanted_itag, need1, need2, 0,
+                                  out, out_size) ||
+           extract_adaptive_track(json, wanted_itag, need1, need2, 1,
+                                  out, out_size);
 }
 
 int mr_youtube_extract_dash(const char *json, int low, int prefer_720p,
@@ -668,40 +686,65 @@ static int try_player_media(const char *api_url,
     return 1;
 }
 
-/* The iOS client: separate video and sound streams (DASH), for videos with
- * no muxed MP4 left. Returns 1 with out set to the "mrdash:" pair. */
-static int try_ios_dash(const char *api_url, const char *video_id, int low,
-                        int prefer_720p, char *out, size_t out_size,
-                        mr_youtube_media_kind *kind)
+/* A client that offers a video as separate video and sound streams (DASH).
+ *   VISIONOS plays whole videos, but only for a page's visitor ID: the
+ *            anonymous one YouTube hands out with every watch page. Without
+ *            it the answer is "Sign in to confirm you're not a bot".
+ *   IOS      needs no ID, but its links stop after about a minute.
+ * Returns 1 with out set to the "mrdash:" pair. */
+typedef struct {
+    const char *name, *version, *device, *os, *os_version, *user_agent;
+} dash_client;
+static const dash_client visionos_client = {
+    "VISIONOS", "1.02", "RealityDevice17,1", "visionOS", "26.5.23O471",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+};
+static const dash_client ios_client = {
+    "IOS", "20.10.4", "iPhone16,2", "iPhone", "18.3.2.22D82",
+    "com.google.ios.youtube/20.10.4 "
+    "(iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+};
+
+static int try_dash_client(const dash_client *client, const char *api_url,
+                           const char *video_id, const char *visitor, int low,
+                           int prefer_720p, char *out, size_t out_size,
+                           mr_youtube_media_kind *kind)
 {
-    mr_http_options ios_options;
-    char json[640], *reply = NULL;
+    static char json[1024];
+    mr_http_options client_options;
+    char *reply = NULL;
     size_t reply_len = 0;
     int n, ok;
     n = snprintf(json, sizeof json,
                  "{\"videoId\":\"%s\",\"contentCheckOk\":true,"
                  "\"racyCheckOk\":true,\"context\":{\"client\":{"
-                 "\"clientName\":\"IOS\",\"clientVersion\":\"%s\","
-                 "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\","
-                 "\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\","
-                 "\"hl\":\"en\",\"gl\":\"GB\"}}}",
-                 video_id, YOUTUBE_IOS_VERSION);
+                 "\"clientName\":\"%s\",\"clientVersion\":\"%s\","
+                 "\"deviceMake\":\"Apple\",\"deviceModel\":\"%s\","
+                 "\"osName\":\"%s\",\"osVersion\":\"%s\","
+                 "\"hl\":\"en\",\"gl\":\"GB\"%s%s%s}}}",
+                 video_id, client->name, client->version, client->device,
+                 client->os, client->os_version,
+                 *visitor ? ",\"visitorData\":\"" : "", visitor,
+                 *visitor ? "\"" : "");
     if (n <= 0 || (size_t)n >= sizeof json) return 0;
-    if (!mr_http_options_init(&ios_options, YOUTUBE_IOS_UA, YOUTUBE_REFERER))
+    if (!mr_http_options_init(&client_options, client->user_agent,
+                              YOUTUBE_REFERER))
         return 0;
     mr_http_progress("YouTube: asking for separate video and sound...");
-    if (!mr_http_post_json(api_url, &ios_options, json, &reply, &reply_len,
+    if (!mr_http_post_json(api_url, &client_options, json, &reply, &reply_len,
                            YOUTUBE_PAGE_MAX))
         return 0;
     (void)reply_len;
     ok = mr_youtube_extract_dash(reply, low, prefer_720p, out, out_size);
     mr_free(reply);
     if (!ok) return 0;
-    g_last_client = "IOS";
-    g_last_media_ua = YOUTUBE_IOS_UA;
+    g_last_client = client->name;
+    g_last_media_ua = client->user_agent;
     g_last_kind = MR_YOUTUBE_MEDIA_DASH;
     *kind = g_last_kind;
-    printf("YouTube: no muxed MP4; IOS supplied separate video and sound\n");
+    printf("YouTube: no muxed MP4; %s supplied separate video and sound\n",
+           client->name);
     return 1;
 }
 
@@ -741,7 +784,9 @@ static int resolve_media(const char *url,
     char *html = NULL;
     size_t html_len = 0;
     char video_id[12], api_key[80], client_version[64];
+    static char visitor[600];     /* the page's anonymous visitor ID */
     char api_url[256], json[1024];
+    int is_live, low = options && options->hls_low;
     char fallback_media[MR_HTTP_URL_MAX];
     int have_fallback = 0;
     const char *fallback_client = "";
@@ -802,6 +847,11 @@ static int resolve_media(const char *url,
         mr_source_set_error("YouTube page omitted player API configuration");
         return 0;
     }
+    if (!extract_config_string(html, "VISITOR_DATA", visitor, sizeof visitor) &&
+        !extract_config_string(html, "visitorData", visitor, sizeof visitor))
+        visitor[0] = '\0';
+    if (strpbrk(visitor, "\"\\")) visitor[0] = '\0';     /* goes into JSON */
+    is_live = strstr(html, "\"isLive\":true") != NULL;
     mr_free(html);
     html = NULL;
     n = snprintf(api_url, sizeof api_url,
@@ -811,6 +861,14 @@ static int resolve_media(const char *url,
         mr_source_set_error("YouTube player API URL is too long");
         return 0;
     }
+    /* Low wants 144p, and 720p is wanted when asked for: only the separate
+     * streams have either now. A muxed MP4, one connection instead of two,
+     * is still first choice for 360p. */
+    if ((low || prefer_720p) && !is_live && *visitor &&
+        !(options && options->youtube_prefer_muxed) &&
+        try_dash_client(&visionos_client, api_url, video_id, visitor, low,
+                        prefer_720p, out, out_size, kind))
+        return 1;
     /* The WEB client with a Safari identity can expose YouTube's original
      * muxed H.264/AAC HLS (itag 91 at 144p). Only Low tries this extra request;
      * ordinary 360p and live playback retain their existing client order. */
@@ -873,6 +931,14 @@ static int resolve_media(const char *url,
                                   fallback_media, sizeof fallback_media);
     else if (result < 0) saw_n_challenge = 1;
 
+    /* No muxed MP4 there: the separate streams, for the whole video. Before
+     * ANDROID_VR, whose muxed MP4 the media server now often refuses. */
+    if (!have_fallback && !is_live && *visitor &&
+        ((!low && !prefer_720p) || (options && options->youtube_prefer_muxed)) &&
+        try_dash_client(&visionos_client, api_url, video_id, visitor, low,
+                        prefer_720p, out, out_size, kind))
+        return 1;
+
     /* Android VR still exposes the classic muxed 360p MP4 on many public
      * recorded videos. This is MintVID's deliberately narrow VOD target:
      * itag 18 contains H.264 video and AAC audio in one seekable file. */
@@ -903,10 +969,10 @@ static int resolve_media(const char *url,
                                   fallback_media, sizeof fallback_media);
     else if (result < 0) saw_n_challenge = 1;
 
-    /* Nothing muxed so far: the separate streams iOS offers. */
-    if (!have_fallback &&
-        try_ios_dash(api_url, video_id, options && options->hls_low, prefer_720p,
-                     out, out_size, kind))
+    /* Better a minute than nothing: the separate streams iOS offers. */
+    if (!have_fallback && !is_live &&
+        try_dash_client(&ios_client, api_url, video_id, "", low, prefer_720p,
+                        out, out_size, kind))
         return 1;
 
     /* Prefer the embedded WEB client next for embeddable public streams; its

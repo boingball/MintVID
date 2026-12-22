@@ -318,6 +318,8 @@ typedef struct {
     int interrupted;            /* cooperative service hook requested abort    */
     int may_keep;               /* the server leaves this connection open      */
     int reused;                 /* this connection served an earlier fetch     */
+    char open_host[HTTP_HOST_MAX];  /* where the open connection leads         */
+    unsigned short open_port;
 } http_source;
 
 /* The connection of the last complete fetch, kept for the next one to the same
@@ -902,7 +904,8 @@ static void close_kept(void)
 static void keep_connection(http_source *h)
 {
     const char *host = h->parsed_url.host;
-    if (g_kept.used || !h->may_keep || !h->socket_ready || h->interrupted ||
+    if (g_kept.used || !h->bounded_fetch || !h->may_keep ||
+        !h->socket_ready || h->interrupted ||
         h->prefetch_pos != h->prefetch_len ||
         (h->chunked ? !h->chunk_done
                     : !h->response_left_known || h->response_left))
@@ -1736,6 +1739,20 @@ static int probe_total_length(http_source *h)
     return 0;
 }
 
+/* Playback in ranges (range_chunk_bytes) asks the same server for piece after
+ * piece. Once a piece has been read to its end, the next request can go down
+ * the same connection: a new one costs a TCP and a TLS handshake each time,
+ * which an emulated 68060 took most of a second over. */
+static int range_connection_open(const http_source *h, const http_url *url)
+{
+    return h->options.range_chunk_bytes && !h->bounded_fetch &&
+           h->may_keep && h->socket_ready && !h->interrupted &&
+           !h->streaming && !h->chunked && h->response_left_known &&
+           !h->response_left && h->prefetch_pos == h->prefetch_len &&
+           h->open_port == url->port && h->using_tls == url->tls &&
+           !strcmp(h->open_host, url->host);
+}
+
 static int begin_response(http_source *h, size_t offset)
 {
     int redirects;
@@ -1755,8 +1772,16 @@ static int begin_response(http_source *h, size_t offset)
             mr_source_set_error("invalid HTTP/HTTPS URL");
             return 0;
         }
-        close_connection(h, 1);
-        if (!connect_socket(h, url)) return 0;
+        if (range_connection_open(h, url)) {
+            h->reused = 1;
+            g_http_timing.kept++;
+        } else {
+            close_connection(h, 1);
+            if (!connect_socket(h, url)) return 0;
+            strcpy(h->open_host, url->host);
+            h->open_port = url->port;
+        }
+        h->may_keep = 0;                    /* until this reply allows it */
 
         default_port = (!url->tls && url->port == 80) ||
                        (url->tls && url->port == 443);
@@ -1791,7 +1816,8 @@ static int begin_response(http_source *h, size_t offset)
                      "Connection: %s\r\n"
                      "\r\n",
                      url->path, host_header, option_headers, range_header,
-                     h->bounded_fetch ? "keep-alive" : "close");
+                     h->bounded_fetch || h->options.range_chunk_bytes
+                         ? "keep-alive" : "close");
         if (n <= 0 || (size_t)n >= sizeof h->request) {
             mr_source_set_error("HTTP request is too large");
             close_connection(h, 1);
@@ -1807,7 +1833,7 @@ static int begin_response(http_source *h, size_t offset)
             redirects--;
             continue;
         }
-        h->may_keep = h->bounded_fetch &&
+        h->may_keep = (h->bounded_fetch || h->options.range_chunk_bytes) &&
             !ascii_ncasecmp((const char *)h->header, "HTTP/1.1", 8) &&
             !(header_value(h->header, header_len, "Connection", connection,
                            sizeof connection) &&

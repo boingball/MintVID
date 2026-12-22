@@ -63,6 +63,7 @@ struct mr_demux {
     } u;
     mr_source *owned_source;
     char failure[200];            /* why packets stopped, if not the end    */
+    int minute_only;              /* DASH links of the IOS client           */
 };
 
 size_t mr_demux_source_buffer_capacity(const mr_demux *d)
@@ -230,6 +231,7 @@ static mr_demux *open_dash(const char *path, const struct mr_http_options *optio
     d->kind = MR_CONTAINER_DASH;
     d->owned_source = video;
     d->u.dash.audio_source = audio;
+    d->minute_only = strstr(video_url, "c=IOS") != NULL;
     if (mr_fmp4_open_source(&d->u.dash.video, video, mr_source_length(video)) != MR_OK) {
         if (!*mr_source_last_error()) mr_source_set_error("unsupported DASH video stream");
         mr_fmp4_close(&d->u.dash.video);
@@ -257,10 +259,13 @@ static void note_failure(mr_demux *d)
     const char *why = mr_source_last_error();
     if (d->failure[0]) return;
     if (d->kind == MR_CONTAINER_DASH && why && strstr(why, "403"))
-        snprintf(d->failure, sizeof d->failure, "%s",
-                 "YouTube stopped sending this video (HTTP 403). Without a "
-                 "token only YouTube's own apps can make, it allows only about "
-                 "the first minute of videos like this one");
+        snprintf(d->failure, sizeof d->failure, "%s", d->minute_only
+                 ? "YouTube stopped sending this video (HTTP 403): only about "
+                   "its first minute was on offer this time"
+                 /* About one page load in four gets a session that is cut
+                  * off after 30-40 s; the next one usually is not. */
+                 : "YouTube stopped sending this video (HTTP 403). It cuts "
+                   "some sessions off at random: playing it again often works");
     else
         snprintf(d->failure, sizeof d->failure, "stream stopped early: %s",
                  why && *why ? why : "read failed");

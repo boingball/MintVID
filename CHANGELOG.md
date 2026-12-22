@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- **YouTube videos play whole again.** The separate video and sound
+  streams used for videos with no muxed MP4 stopped after about a minute.
+  MintVID now asks a client whose links cover the whole video, passing on
+  the anonymous visitor ID that comes with every watch page. Quality Low
+  plays 144p and 720p plays 720p wherever YouTube has them; 360p still uses
+  the muxed MP4 when there is one. YouTube still cuts some sessions off at
+  random (about one in four when tested); the message says to play the video
+  again.
+- **The playing time no longer flashes over the picture in RTG full screen.**
+  It was the window's title, painted over the video once a second and wiped
+  off by the next frame. A window still shows it in its title bar.
+- **Fewer connections during playback.** Videos fetched in pieces keep one
+  connection where the server allows it, instead of a new TLS handshake for
+  every piece.
 - **A YouTube video cut off part way no longer says "video ended".** For
   the videos played from separate video and sound streams, YouTube stops
   serving them after about the first minute unless the player has a

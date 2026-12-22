@@ -7,6 +7,7 @@
 
 static int failures;
 static int mock_mode, mock_gets, mock_safari, mock_android, mock_ios;
+static int mock_vision;
 
 static int fake_youtube(const char *url, const mr_http_options *options,
                         const char *post_json, unsigned char **out,
@@ -23,6 +24,10 @@ static int fake_youtube(const char *url, const mr_http_options *options,
               "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, "
               "mp4a.40.2\\\"\",\"url\":\"https://r1.googlevideo.com/"
               "watch-mp4\"}]}}"
+            : mock_mode >= 10
+            ? "{\"INNERTUBE_API_KEY\":\"testkey\","
+              "\"INNERTUBE_CLIENT_VERSION\":\"2.test\","
+              "\"VISITOR_DATA\":\"CgtWSVNJVE9S%3D%3D\"}"
             : "{\"INNERTUBE_API_KEY\":\"testkey\","
               "\"INNERTUBE_CLIENT_VERSION\":\"2.test\"}";
     } else if (post_json && strstr(post_json, "\"clientName\":\"WEB\"") &&
@@ -46,7 +51,7 @@ static int fake_youtube(const char *url, const mr_http_options *options,
         mock_android++;
         /* 6: OK without formats once, then complete. 7 and 9: never
          * complete. 8: refused. */
-        if (mock_mode == 7 || mock_mode == 9 || (mock_mode == 6 && mock_android < 2))
+        if (mock_mode == 7 || mock_mode == 9 || mock_mode == 10 || (mock_mode == 6 && mock_android < 2))
             body = "{\"playabilityStatus\":{\"status\":\"OK\"},"
                    "\"streamingData\":{\"expiresInSeconds\":\"21540\"}}";
         else if (mock_mode == 8)
@@ -55,6 +60,25 @@ static int fake_youtube(const char *url, const mr_http_options *options,
                "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, "
                "mp4a.40.2\\\"\",\"url\":\"https://r1.googlevideo.com/"
                "mp4\"}]}}";
+    } else if (post_json && strstr(post_json, "\"clientName\":\"VISIONOS\"")) {
+        mock_vision++;
+        /* whole videos, for the page's visitor ID only */
+        if (strstr(post_json, "\"visitorData\":\"CgtWSVNJVE9S%3D%3D\""))
+            body = "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                   "\"streamingData\":{\"adaptiveFormats\":["
+                   "{\"itag\":136,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D401F\\\"\","
+                   "\"url\":\"https://r4.googlevideo.com/v720\"},"
+                   "{\"itag\":134,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D401E\\\"\","
+                   "\"url\":\"https://r4.googlevideo.com/v360\"},"
+                   "{\"itag\":160,\"mimeType\":\"video/mp4; codecs=\\\"avc1.4D400C\\\"\","
+                   "\"url\":\"https://r4.googlevideo.com/v144\"},"
+                   "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\","
+                   "\"url\":\"https://r4.googlevideo.com/drc\",\"isDrc\":true},"
+                   "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\","
+                   "\"url\":\"https://r4.googlevideo.com/dub\","
+                   "\"audioTrack\":{\"displayName\":\"French\",\"audioIsDefault\":false}},"
+                   "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\","
+                   "\"url\":\"https://r4.googlevideo.com/a140\"}]}}";
     } else if (post_json && strstr(post_json, "\"clientName\":\"IOS\"")) {
         mock_ios++;
         /* 9: the separate streams only (as for much music since 12/2026) */
@@ -327,6 +351,34 @@ int main(int argc, char **argv)
             expect(!ok && mock_android == (mock_mode == 7 ? 2 : 1),
                    mock_mode == 7 ? "empty replies stop after two tries"
                                   : "a refused video is not asked again");
+    }
+    {
+        /* 10: no muxed MP4. 11: ANDROID has one. {mode, height, Low} */
+        static const struct { int mode, height, low, android; const char *want; int muxed; } q[] = {
+            { 10, 360, 0, 2, "mrdash:https://r4.googlevideo.com/v360|https://r4.googlevideo.com/a140", 0 },
+            { 11, 360, 0, 1, "https://r1.googlevideo.com/mp4", 0 },
+            { 11, 720, 0, 0, "mrdash:https://r4.googlevideo.com/v720|https://r4.googlevideo.com/a140", 0 },
+            { 11, 720, 0, 1, "https://r1.googlevideo.com/mp4", 1 },
+            { 11, 360, 1, 0, "mrdash:https://r4.googlevideo.com/v144|https://r4.googlevideo.com/a140", 0 },
+        };
+        unsigned i;
+        for (i = 0; i < sizeof q / sizeof q[0]; i++) {
+            mock_mode = q[i].mode;
+            mock_android = mock_ios = mock_vision = 0;
+            base_options.hls_max_height = q[i].height;
+            base_options.hls_low = q[i].low;
+            base_options.youtube_prefer_muxed = q[i].muxed;
+            mr_youtube_http_options_init(&youtube_options, &base_options);
+            expect(mr_youtube_resolve_media(
+                       "https://www.youtube.com/watch?v=abcdefghijk",
+                       &youtube_options, out, sizeof out, &media_kind) &&
+                   !strcmp(out, q[i].want) && mock_android == q[i].android &&
+                   mock_vision == (strncmp(q[i].want, "mrdash:", 7) == 0) && !mock_ios,
+                   q[i].want);
+        }
+        base_options.hls_low = 0;
+        base_options.youtube_prefer_muxed = 0;
+        base_options.hls_max_height = 360;
     }
     mr_http_set_fetch_override(NULL);
 

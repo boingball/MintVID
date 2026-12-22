@@ -2509,6 +2509,7 @@ static mr_demux *mrb_open_url_inner(const char *url)
     base.hls_max_width = 1280;
     base.hls_max_height = 720;
     base.hls_max_fps = 30;
+    base.youtube_prefer_muxed = 1;
     if (mr_youtube_is_url(url)) {
         p06_status_write(P06_STATE_OPENING, mrb_codec_label,
                          "Resolving YouTube media...");
@@ -2519,13 +2520,12 @@ static mr_demux *mrb_open_url_inner(const char *url)
             return NULL;
         }
         if (kind == MR_YOUTUBE_MEDIA_DASH) {
-            /* mrplay plays these (as far as YouTube allows); mrberry's own
-             * demuxer has no fragmented-MP4 pair yet. Say so rather than
-             * trying the "mrdash:" pair as a file name. */
+            /* mrplay plays these; mrberry's own demuxer has no fragmented-MP4
+             * pair yet. Say so rather than trying the "mrdash:" pair as a
+             * file name. */
             mr_source_set_error("YouTube offers this video only as separate "
                                 "video and sound streams, which mrberry cannot "
-                                "play yet (and YouTube allows only about the "
-                                "first minute of them): try MintVID's own player");
+                                "play yet: try MintVID's own player");
             hls_fetch_stop();
             return NULL;
         }
