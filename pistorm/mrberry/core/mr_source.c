@@ -915,12 +915,15 @@ static int file_read_at(void *opaque, size_t off, void *dst, size_t len)
     return 1;
 }
 
+#if MR_DEBUG_LOGS
+extern int mrb_log_on;          /* mrberry.c: --time (Log: On) */
+#endif
 static void file_write_io_log(file_source *f, int snapshot)
 {
 #if MR_DEBUG_LOGS
     FILE *log;
-    if (!f) return;
-    log = fopen("N68B_IO.TXT", "w");
+    if (!f || !mrb_log_on) return;
+    log = fopen("RAM:N68B_IO.TXT", "w");
     if (!log) return;
     fprintf(log, "N97QD SNAPSHOT=%lu\n", snapshot ? 1UL : 0UL);
     fprintf(log, "N68B READ_AHEAD_BYTES=%lu\n", (unsigned long)g_readahead);

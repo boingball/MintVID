@@ -33,6 +33,12 @@
 - **The playing time no longer flashes over the picture in RTG full screen.**
   It was the window's title, painted over the video once a second and wiped
   off by the next frame. A window still shows it in its title bar.
+- **PiStorm: no more log files that keep growing.** `mrberry` and
+  `berryvp.library` wrote `N76_HOST.TXT` and `N79_TRACE.TXT` beside the
+  program on every run and added to them each time. They are now written only
+  with **Log: On** in the YouTube and IPTV windows (which never reached
+  `mrberry` before) or `--time` from the Shell, to `RAM:`, and start again each
+  time. Copy the new `berryvp.library` to `LIBS:` too.
 - **Fewer connections during playback.** Videos fetched in pieces keep one
   connection where the server allows it, instead of a new TLS handshake for
   every piece.

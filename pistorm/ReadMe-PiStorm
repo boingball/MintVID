@@ -73,7 +73,11 @@ If it does not play
   The screen stays black, or MintVID says there is no VideoCore decoder
       Check gpu_mem in config.txt on the PiStorm's SD card.
 
-  Turn on Log in MintVID and send the log with your report.
+  Turn on Log in the YouTube or IPTV window, play it again, and send
+  these files with your report: RAM:MintVID.log, RAM:N76_HOST.TXT and
+  RAM:N79_TRACE.TXT. From the Shell, add --time to the mrberry line.
+  With Log off, no log files are written. Copy berryvp.library from
+  this release to LIBS: as well: older ones always write a log.
 
 
 Licence

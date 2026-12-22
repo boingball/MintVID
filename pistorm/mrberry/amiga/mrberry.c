@@ -304,6 +304,10 @@ static int p05_input_open(void)
     return p05_input_window != NULL;
 }
 
+/* MintVID: diagnostics files are for bug reports only. The controllers' Log
+ * button passes --time; without it none is written. They go to RAM: beside
+ * MintVID.log, and each run starts them again. */
+int mrb_log_on;
 static FILE *n76_hostlog;
 static void n76_hlog(const char *s);
 
@@ -2577,7 +2581,15 @@ int main(int argc, char **argv)
         return p56_info(argv[1]);
     }
 #if MR_DEBUG_LOGS
-    n76_hostlog = fopen("N76_HOST.TXT", "ab");
+    {
+        int k;
+        for (k = 2; k < argc; k++)
+            if (!strcmp(argv[k], "--time")) mrb_log_on = 1;
+        if (mrb_log_on) {
+            n76_hostlog = fopen("RAM:N76_HOST.TXT", "wb");
+            DeleteFile((CONST_STRPTR)"RAM:N79_TRACE.TXT");   /* the library appends */
+        }
+    }
 #endif
     n76_hlog("N76_START");
     DBG_PRINTF("[N76] mrberry HOST-DEMUX trace on N75 scheduler base\n");
@@ -2756,7 +2768,7 @@ int main(int argc, char **argv)
                     strncpy(mrb_user_agent, argv[++i], sizeof mrb_user_agent - 1);
                 } else if (!strcmp(a, "--referer") && i + 1 < argc) {
                     strncpy(mrb_referer, argv[++i], sizeof mrb_referer - 1);
-                } else if (!strcmp(a, "--time")) { /* mrplay's log switch: no-op here */ }
+                } else if (!strcmp(a, "--time")) { /* log switch: mrb_log_on, set above */ }
                 else if (!strncmp(a, "--audio-track=", 14)) {   /* MKA1 */
                     unsigned long n = strtoul(a + 14, NULL, 10);
                     if (n < 1 || n > 16) {
@@ -3420,7 +3432,7 @@ int main(int argc, char **argv)
                     return 20;
                 }
             }
-            if ((audio_sent & 127u) == 0)
+            if (mrb_log_on && (audio_sent & 127u) == 0)
                 DBG_PRINTF("audio packets sent: %lu\n", audio_sent);
             continue;
         }
@@ -3604,7 +3616,7 @@ int main(int argc, char **argv)
             }
         }
 
-        if ((sent & 63u) == 0)
+        if (mrb_log_on && (sent & 63u) == 0)
             DBG_PRINTF("video packets sent: %lu\n", sent);
     }
 
