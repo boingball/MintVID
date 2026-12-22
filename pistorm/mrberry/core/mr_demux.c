@@ -7,6 +7,8 @@
 #include "mr_demux.h"
 #include "mr_avi.h"
 #include "mr_mov.h"
+#include "mr_fmp4.h"
+#include "mr_dash.h"
 #include "mr_ts.h"
 #include "mr_ps.h"
 #include "mr_source.h"
@@ -42,6 +44,8 @@ struct mr_demux {
     union {
         mr_avi avi;
         mr_mov mov;
+        mr_fmp4 fmp4;
+        mr_dash dash;
         mr_ts ts;
         mr_ps ps;
         mr_raw_mjpeg raw_mjpeg;
@@ -49,16 +53,23 @@ struct mr_demux {
         mr_mkv mkv;
     } u;
     mr_source *owned_source;
+    char failure[200];            /* why packets stopped, if not the end    */
 };
+
+/* The source the picture comes from. */
+static const mr_source *main_source(const mr_demux *d)
+{
+    return d->kind == MR_CONTAINER_DASH ? d->u.dash.video_source : d->owned_source;
+}
 
 size_t mr_demux_source_buffer_capacity(const mr_demux *d)
 {
-    return d ? mr_source_buffer_capacity(d->owned_source) : 0;
+    return d ? mr_source_buffer_capacity(main_source(d)) : 0;
 }
 
 int mr_demux_source_is_cached(const mr_demux *d)
 {
-    return d ? mr_source_is_memory_cached(d->owned_source) : 0;
+    return d ? mr_source_is_memory_cached(main_source(d)) : 0;
 }
 
 /* AVI  = 'RIFF' .... 'AVI '   ;  MOV = an early 'ftyp'/'moov'/'mdat' atom;
@@ -139,6 +150,34 @@ mr_demux *mr_demux_open(const uint8_t *buf, size_t len)
     return d;
 }
 
+/* A stream pair: the two sources belong to the mr_dash. */
+static mr_demux *open_dash(const char *path, const struct mr_http_options *options)
+{
+    mr_demux *d = (mr_demux *)calloc(1, sizeof *d);
+    if (!d) {
+        mr_source_set_error("not enough memory for demuxer");
+        return NULL;
+    }
+    d->kind = MR_CONTAINER_DASH;
+    if (!mr_dash_open(&d->u.dash, path, options)) {
+        free(d);
+        return NULL;
+    }
+    return d;
+}
+
+/* Remember why a stream stopped early, if it did not simply end. */
+static void note_failure(mr_demux *d)
+{
+    const char *why = mr_source_last_error();
+    if (d->failure[0]) return;
+    if (d->kind == MR_CONTAINER_DASH)
+        mr_dash_failure(&d->u.dash, d->failure, sizeof d->failure);
+    else
+        snprintf(d->failure, sizeof d->failure, "stream stopped early: %s",
+                 why && *why ? why : "read failed");
+}
+
 mr_demux *mr_demux_open_file_ex(const char *path,
                                 const struct mr_http_options *options)
 {
@@ -151,6 +190,7 @@ mr_demux *mr_demux_open_file_ex(const char *path,
     mr_source *source;
 
     if (!path) return NULL;
+    if (mr_dash_is_pair(path)) return open_dash(path, options);
     source = mr_source_open_ex(path, options);
     if (!source) return NULL;
     end = mr_source_length(source);
@@ -169,8 +209,11 @@ mr_demux *mr_demux_open_file_ex(const char *path,
         return NULL;
     }
     /* AVI/MOV rely on seeking a sample index, which needs a known length. Only
-     * MPEG-TS plays forward from a length-less stream. */
-    if (mr_source_is_streaming(source) && kind != MR_CONTAINER_TS) {
+     * MPEG-TS and fragmented MP4 play forward from a length-less stream. */
+    if (mr_source_is_streaming(source) && kind == MR_CONTAINER_MOV)
+        kind = MR_CONTAINER_FMP4;
+    if (mr_source_is_streaming(source) && kind != MR_CONTAINER_TS &&
+        kind != MR_CONTAINER_FMP4) {
         mr_source_set_error(
             "streamed AVI/MOV/MKV needs a seekable server (Content-Length)");
         mr_source_close(source);
@@ -188,8 +231,16 @@ mr_demux *mr_demux_open_file_ex(const char *path,
 
     if (kind == MR_CONTAINER_AVI)
         st = mr_avi_open_source(&d->u.avi, source, end);
-    else if (kind == MR_CONTAINER_MOV)
+    else if (kind == MR_CONTAINER_MOV) {
         st = mr_mov_open_source(&d->u.mov, source, end);
+        if (st == MR_EFORMAT) {
+            /* Empty sample tables: the file may be fragmented. */
+            mr_mov_close(&d->u.mov);
+            d->kind = kind = MR_CONTAINER_FMP4;
+            st = mr_fmp4_open_source(&d->u.fmp4, source, end);
+        }
+    } else if (kind == MR_CONTAINER_FMP4)
+        st = mr_fmp4_open_source(&d->u.fmp4, source, end);
     else if (kind == MR_CONTAINER_MKV)
         st = mr_mkv_open_source(&d->u.mkv, source, end);
     else
@@ -197,10 +248,11 @@ mr_demux *mr_demux_open_file_ex(const char *path,
     if (st != MR_OK) {
         if (kind == MR_CONTAINER_TS)
             set_ts_open_error(&d->u.ts);
-        else
+        else if (st != MR_EUNSUPPORTED || kind != MR_CONTAINER_FMP4)
             mr_source_set_error("unsupported or malformed streamed container");
         if (kind == MR_CONTAINER_AVI) mr_avi_close(&d->u.avi);
         else if (kind == MR_CONTAINER_MOV) mr_mov_close(&d->u.mov);
+        else if (kind == MR_CONTAINER_FMP4) mr_fmp4_close(&d->u.fmp4);
         else if (kind == MR_CONTAINER_MKV) mr_mkv_close(&d->u.mkv);
         else mr_ts_close(&d->u.ts);
         mr_source_close(source);
@@ -234,6 +286,11 @@ int mr_demux_is_file_backed_container(const char *path)
            kind == MR_CONTAINER_TS || kind == MR_CONTAINER_MKV;
 }
 
+const char *mr_demux_failure(const mr_demux *d)
+{
+    return d && d->failure[0] ? d->failure : NULL;
+}
+
 const char *mr_demux_last_open_error(void)
 {
     return mr_source_last_error();
@@ -255,6 +312,14 @@ mr_status mr_demux_next_packet(mr_demux *d, mr_packet *pkt)
     if (d->kind == MR_CONTAINER_AVI) status = mr_avi_next_packet(&d->u.avi, pkt);
     else if (d->kind == MR_CONTAINER_MOV) status = mr_mov_next_packet(&d->u.mov, pkt);
     else if (d->kind == MR_CONTAINER_TS) status = mr_ts_next_packet(&d->u.ts, pkt);
+    else if (d->kind == MR_CONTAINER_FMP4) {
+        status = mr_fmp4_next_packet(&d->u.fmp4, pkt);
+        if (status == MR_ERR && d->u.fmp4.read_failed) note_failure(d);
+    }
+    else if (d->kind == MR_CONTAINER_DASH) {
+        status = mr_dash_next_packet(&d->u.dash, pkt);
+        if (status != MR_OK && status != MR_EAGAIN) note_failure(d);
+    }
     else if (d->kind == MR_CONTAINER_PS) status = mr_ps_next_packet(&d->u.ps, pkt);
     else if (d->kind == MR_CONTAINER_MKV) status = mr_mkv_next_packet(&d->u.mkv, pkt);
     else if (d->kind == MR_CONTAINER_RAW_MJPEG)
@@ -306,6 +371,8 @@ void mr_demux_rewind(mr_demux *d)
     if (d->kind == MR_CONTAINER_AVI) mr_avi_rewind(&d->u.avi);
     else if (d->kind == MR_CONTAINER_MOV) mr_mov_rewind(&d->u.mov);
     else if (d->kind == MR_CONTAINER_TS) mr_ts_rewind(&d->u.ts);
+    else if (d->kind == MR_CONTAINER_FMP4) mr_fmp4_rewind(&d->u.fmp4);
+    else if (d->kind == MR_CONTAINER_DASH) mr_dash_rewind(&d->u.dash);
     else if (d->kind == MR_CONTAINER_PS) mr_ps_rewind(&d->u.ps);
     else if (d->kind == MR_CONTAINER_MKV) mr_mkv_rewind(&d->u.mkv);
     else if (d->kind == MR_CONTAINER_RAW_MJPEG)
@@ -366,6 +433,8 @@ void mr_demux_close(mr_demux *d)
     if (d->kind == MR_CONTAINER_AVI) mr_avi_close(&d->u.avi);
     else if (d->kind == MR_CONTAINER_MOV) mr_mov_close(&d->u.mov);
     else if (d->kind == MR_CONTAINER_TS) mr_ts_close(&d->u.ts);
+    else if (d->kind == MR_CONTAINER_FMP4) mr_fmp4_close(&d->u.fmp4);
+    else if (d->kind == MR_CONTAINER_DASH) mr_dash_close(&d->u.dash);
     else if (d->kind == MR_CONTAINER_PS) mr_ps_close(&d->u.ps);
     else if (d->kind == MR_CONTAINER_MKV) mr_mkv_close(&d->u.mkv);
     if (d->owned_source) mr_source_close(d->owned_source);
@@ -377,6 +446,8 @@ const mr_video_info *mr_demux_video(const mr_demux *d)
     if (d->kind == MR_CONTAINER_AVI) return &d->u.avi.video;
     if (d->kind == MR_CONTAINER_MOV) return &d->u.mov.video;
     if (d->kind == MR_CONTAINER_TS) return &d->u.ts.video;
+    if (d->kind == MR_CONTAINER_FMP4) return &d->u.fmp4.video;
+    if (d->kind == MR_CONTAINER_DASH) return &d->u.dash.video.video;
     if (d->kind == MR_CONTAINER_PS) return &d->u.ps.video;
     if (d->kind == MR_CONTAINER_MKV) return &d->u.mkv.video;
     if (d->kind == MR_CONTAINER_RAW_MJPEG) return &d->u.raw_mjpeg.video;
@@ -388,6 +459,8 @@ const mr_audio_info *mr_demux_audio(const mr_demux *d)
     if (d->kind == MR_CONTAINER_AVI) return &d->u.avi.audio;
     if (d->kind == MR_CONTAINER_MOV) return &d->u.mov.audio;
     if (d->kind == MR_CONTAINER_TS) return &d->u.ts.audio;
+    if (d->kind == MR_CONTAINER_FMP4) return &d->u.fmp4.audio;
+    if (d->kind == MR_CONTAINER_DASH) return &d->u.dash.audio.audio;
     if (d->kind == MR_CONTAINER_PS) return &d->u.ps.audio;
     if (d->kind == MR_CONTAINER_MKV) return &d->u.mkv.audio;
     if (d->kind == MR_CONTAINER_RAW_MJPEG) return &d->u.raw_mjpeg.audio;
@@ -398,6 +471,8 @@ const char *mr_demux_container_name(const mr_demux *d)
 {
     return d->kind == MR_CONTAINER_AVI ? "AVI"
          : d->kind == MR_CONTAINER_MOV ? "MOV"
+         : d->kind == MR_CONTAINER_FMP4 ? "fragmented MP4"
+         : d->kind == MR_CONTAINER_DASH ? "DASH"
          : d->kind == MR_CONTAINER_TS ? "MPEG-TS"
          : d->kind == MR_CONTAINER_PS ? "MPEG-PS"
          : d->kind == MR_CONTAINER_MKV ? "Matroska/MKV"

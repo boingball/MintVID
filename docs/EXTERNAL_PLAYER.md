@@ -70,6 +70,12 @@ captures its library/capability diagnostics when started from Workbench.
 If no status arrives, the controller points to this log after an early
 exit or after about 60 seconds; it does not kill the player.
 
+Diagnostics files are written only with `--time`, which the YouTube and IPTV
+windows' **Log: On** passes: `RAM:N76_HOST.TXT` (mrberry: buffering and
+network, once a second), `RAM:N79_TRACE.TXT` (berryvp.library) and, for some
+playback paths, `RAM:N68B_IO.TXT` and `RAM:AC309F_BRIDGE.TXT`. Each run starts
+them again. From the Shell, add `--time` yourself.
+
 To separate controller issues from backend/setup issues, run the same file
 from an Amiga Shell in the MintVID drawer:
 

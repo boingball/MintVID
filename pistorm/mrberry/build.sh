@@ -40,7 +40,7 @@ cp -r "$PLAYER/amiga/include" "$OUT/src/amiga/include"
 # segment fetcher, as mrplay links them. net_stubs.c is the old no-network
 # build, kept for reference.
 cp "$PLAYER/amiga/hls_fetch.c" "$PLAYER/amiga/hls_fetch.h" \
-   "$PLAYER/amiga/mr_tls_pref.h" "$OUT/src/amiga/"
+   "$PLAYER/amiga/mr_tls_pref.h" "$PLAYER/amiga/mr_visitor_file.h" "$OUT/src/amiga/"
 # MintVID's Twitch chat task and chat window (window mode only, mrb_chat.c).
 cp "$PLAYER/amiga/chat_task.c" "$PLAYER/amiga/chat_task.h" \
    "$PLAYER/amiga/chat_window.c" "$PLAYER/amiga/chat_window.h" "$OUT/src/amiga/"
@@ -77,8 +77,8 @@ $CC -O2 -std=c99 -m$CPU -noixemul -fomit-frame-pointer -Wall -Wextra \
   amiga/mrb_chat.c amiga/chat_task.c amiga/chat_window.c core/mr_twitch_chat.c \
   amiga/audio.c amiga/audio_paula.c amiga/audio_ahi.c core/mr_play_options.c \
   audio/mr_audio_decode.c audio/mr_pcm.c \
-  core/mr_avc_annexb.c \
-  core/mr_demux.c core/mr_mkv.c core/mr_mov.c core/mr_ts.c core/mr_ps.c \
+  core/mr_avc_annexb.c core/mr_avc.c \
+  core/mr_demux.c core/mr_mkv.c core/mr_mov.c core/mr_fmp4.c core/mr_dash.c core/mr_ts.c core/mr_ps.c \
   core/mr_avi.c core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c \
   core/mr_source.c core/mr_latm.c core/mr_mpeg4.c core/mr_rawvideo.c core/mr_yuv.c \
   core/mr_http.c core/mr_hls.c core/mr_youtube.c core/mr_twitch.c amiga/hls_fetch.c \

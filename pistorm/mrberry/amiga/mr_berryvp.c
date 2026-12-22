@@ -84,13 +84,14 @@ unsigned long mr_berryvp_isp_out = 0xFFFFFFFFUL;
 void *mr_berryvp_osd_req = 0;           /* O1: OSD test request block or 0 */
 extern LONG bvp_call_control2(struct Library *base, ULONG cmd, ULONG arg);
 
+extern int mrb_log_on;                  /* mrberry.c: --time (Log: On) */
 static FILE *ac309f_trace;
 
 static FILE *ac309f_trace_file(void)
 {
 #if MR_DEBUG_LOGS
-    if (mr_berryvp_stream_flags) return NULL;   /* no file trace in window mode */
-    if (!ac309f_trace) ac309f_trace = fopen("AC309F_BRIDGE.TXT", "w");
+    if (!mrb_log_on || mr_berryvp_stream_flags) return NULL;   /* no file trace in window mode */
+    if (!ac309f_trace) ac309f_trace = fopen("RAM:AC309F_BRIDGE.TXT", "w");
     return ac309f_trace;
 #else
     return NULL;
@@ -100,7 +101,7 @@ static FILE *ac309f_trace_file(void)
 static int ac309f_trace_pts(int has_pts, uint64_t pts)
 {
 #if MR_DEBUG_LOGS
-    return has_pts && pts >= 45000000ULL;
+    return mrb_log_on && has_pts && pts >= 45000000ULL;
 #else
     (void)has_pts; (void)pts;
     return 0;
@@ -445,6 +446,10 @@ mr_status mr_berryvp_open(mr_berryvp *b, const mr_video_info *vi)
     (void)bvp_call_control2(b->lib, 8, mr_berryvp_force_isp ? 1UL : 0UL);
     /* N84: ISP output size test (always set; 0 = normal N83) */
     (void)bvp_call_control2(b->lib, 9, mr_berryvp_isp_out);
+    /* MintVID: the library's own trace, RAM:N79_TRACE.TXT, only with the log
+     * on (it stays loaded between films, so always say which). A library
+     * from before 1.6.0 does not know this and writes it regardless. */
+    (void)bvp_call_control2(b->lib, 15, mrb_log_on ? 1UL : 0UL);
     /* O1: OSD test layer (always set; 0 = none) */
     (void)bvp_call_control2(b->lib, 10, (unsigned long)mr_berryvp_osd_req);
     if (mr_berryvp_no_hdmi_audio && !mr_berryvp_stream_flags &&

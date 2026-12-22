@@ -24,10 +24,18 @@ static BPTR mr_load_external_player(const mr_play_options *o, char *args,
 {
     static char ext[3200];
     BPTR seg;
+    size_t n;
+    int log;
     if (!o || !args || !mr_display_uses_external_player(o->display)) return 0;
     if (!mr_build_external_stream_arguments(ext, sizeof ext, o, url, ua, referer) ||
         strlen(ext) >= cap)
         return 0;
+    /* Log: On has added --time to the mrplay arguments: pass it on, as
+     * mrberry only writes its logs with it. */
+    log = strstr(args, " --time") != NULL;
+    n = strlen(ext);
+    if (log && n && ext[n - 1] == '\n' && n + 7 < sizeof ext && n + 7 < cap)
+        strcpy(ext + n - 1, " --time\n");
     seg = LoadSeg((CONST_STRPTR)"PROGDIR:mrberry");
     if (!seg) return 0;
     strcpy(args, ext);

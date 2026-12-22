@@ -86,6 +86,7 @@ BVP_CTRL_FORCEISP     equ 8      ; ISP82: D1 = 1 cinema always via ISP (test), 0
 BVP_CTRL_OSD          equ 10     ; O1: D1 = OSD request block (test), 0 = none
 BVP_CTRL_MUTE         equ 14     ; v96.87: D1 = 1 HDMI sound muted (PCM zeros, clock runs), 0 = on
 BVP_CTRL_OSDCLOCK     equ 13     ; S1: D1 = 1 query the Pi clock ~1/s; D0 = clock block
+BVP_CTRL_TRACE        equ 15     ; MintVID: D1 = 1 write RAM:N79_TRACE.TXT, 0 = no log (default)
 BVP_CTRL_OSDPIC       equ 12     ; O3: D1 = new RGBA picture (same w x h) while the film plays
 BVP_CTRL_OSDSHOW      equ 11     ; O2: D1 = 1 show OSD, 0 hide (while the film plays)
 BVP_CTRL_ISPOUT       equ 9      ; N84: D1 = 0 normal, -1 no N83 upscale, (W<<16)|H ISP output size (test)
@@ -723,9 +724,15 @@ BVP_Control:
         beq.w   BVP_CTL_OsdClock
         cmpi.l  #BVP_CTRL_MUTE,d0
         beq.w   BVP_CTL_Mute
+        cmpi.l  #BVP_CTRL_TRACE,d0
+        beq.w   BVP_CTL_Trace
         moveq   #BVPERR_UNSUPPORTED,d0
         move.l  d0,BVP_LAST_ERROR(a6)
         rts
+; MintVID: the log is for bug reports only (Log: On in MintVID).
+BVP_CTL_Trace:
+        move.l  d1,n12_trace_on
+        bra.w   BVP_CTL_OK
 BVP_CTL_Pause:
         cmp.l   #BVP_STATE_OPEN,BVP_STATE(a6)
         bne.s   BVP_CTL_Bad
@@ -70265,6 +70272,8 @@ n10d_stamp_done:
 ; ---------------------------------------------------------------------------
 n12_log:
         movem.l d0-d7/a0-a6,-(sp)
+        tst.l   n12_trace_on
+        beq.w   n12_log_done
         move.l  bvp_dos_base,a6
         cmpa.l  #0,a6
         beq.s   n12_log_done
@@ -70672,7 +70681,8 @@ fast13_h0_trampoline:
         section n10d_trace_data,data
 ; MintVID VC1: MMAL input encoding chosen by ConfigVideo (H.264 by default).
 bvp_video_encoding: dc.l MMAL_ENCODING_H264
-n12_trace_name: dc.b "N79_TRACE.TXT",0
+n12_trace_on:   dc.l 0
+n12_trace_name: dc.b "RAM:N79_TRACE.TXT",0
 n12_trace_lf:   dc.b 10
 n79_v01: dc.b "N79_V01_FIRST_SENDVIDEO_ENTER",0
 n79_v02: dc.b "N79_V02_AFTER_INITIAL_AUDIO_SERVICE",0

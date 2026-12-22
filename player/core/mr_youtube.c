@@ -154,7 +154,6 @@ int mr_youtube_http_options_init(mr_http_options *out,
         out->hls_max_height = base->hls_max_height;
         out->hls_max_fps = base->hls_max_fps;
         out->source_buffer_bytes = base->source_buffer_bytes;
-        out->youtube_prefer_muxed = base->youtube_prefer_muxed;
     }
     return 1;
 }
@@ -918,7 +917,6 @@ static int resolve_media(const char *url,
      * streams have either now. A muxed MP4, one connection instead of two,
      * is still first choice for 360p. */
     if ((low || prefer_720p) && !is_live &&
-        !(options && options->youtube_prefer_muxed) &&
         try_visionos(api_url, video_id, visitor, low, prefer_720p,
                      out, out_size, kind))
         return 1;
@@ -987,7 +985,7 @@ static int resolve_media(const char *url,
     /* No muxed MP4 there: the separate streams, for the whole video. Before
      * ANDROID_VR, whose muxed MP4 the media server now often refuses. */
     if (!have_fallback && !is_live &&
-        ((!low && !prefer_720p) || (options && options->youtube_prefer_muxed)) &&
+        !low && !prefer_720p &&
         try_visionos(api_url, video_id, visitor, low, prefer_720p,
                      out, out_size, kind))
         return 1;

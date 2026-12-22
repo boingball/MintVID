@@ -354,12 +354,11 @@ int main(int argc, char **argv)
     }
     {
         /* 10: no muxed MP4. 11: ANDROID has one. {mode, height, Low} */
-        static const struct { int mode, height, low, android; const char *want; int muxed; } q[] = {
-            { 10, 360, 0, 2, "mrdash:https://r4.googlevideo.com/v360|https://r4.googlevideo.com/a140", 0 },
-            { 11, 360, 0, 1, "https://r1.googlevideo.com/mp4", 0 },
-            { 11, 720, 0, 0, "mrdash:https://r4.googlevideo.com/v720|https://r4.googlevideo.com/a140", 0 },
-            { 11, 720, 0, 1, "https://r1.googlevideo.com/mp4", 1 },
-            { 11, 360, 1, 0, "mrdash:https://r4.googlevideo.com/v144|https://r4.googlevideo.com/a140", 0 },
+        static const struct { int mode, height, low, android; const char *want; } q[] = {
+            { 10, 360, 0, 2, "mrdash:https://r4.googlevideo.com/v360|https://r4.googlevideo.com/a140" },
+            { 11, 360, 0, 1, "https://r1.googlevideo.com/mp4" },
+            { 11, 720, 0, 0, "mrdash:https://r4.googlevideo.com/v720|https://r4.googlevideo.com/a140" },
+            { 11, 360, 1, 0, "mrdash:https://r4.googlevideo.com/v144|https://r4.googlevideo.com/a140" },
         };
         unsigned i;
         for (i = 0; i < sizeof q / sizeof q[0]; i++) {
@@ -367,7 +366,6 @@ int main(int argc, char **argv)
             mock_android = mock_ios = mock_vision = 0;
             base_options.hls_max_height = q[i].height;
             base_options.hls_low = q[i].low;
-            base_options.youtube_prefer_muxed = q[i].muxed;
             mr_youtube_http_options_init(&youtube_options, &base_options);
             expect(mr_youtube_resolve_media(
                        "https://www.youtube.com/watch?v=abcdefghijk",
@@ -392,7 +390,6 @@ int main(int argc, char **argv)
         }
         mr_youtube_set_visitor(NULL);
         base_options.hls_low = 0;
-        base_options.youtube_prefer_muxed = 0;
         base_options.hls_max_height = 360;
     }
     mr_http_set_fetch_override(NULL);

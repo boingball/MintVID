@@ -2,7 +2,7 @@ Short:        Multi-codec video player and streamer
 Author:       Darren Banfi (boingball)
 Uploader:     boingball@gmail.com
 Type:         gfx/show
-Version:      1.5.0
+Version:      1.6.0
 Requires:     68030+, util/libs/AmiSSL-v5-OS3.lha (online), Emu68 (PiStorm)
 Architecture: m68k-amigaos >= 3.0.0
 
@@ -12,6 +12,26 @@ MintVID is a multi-codec video player for accelerated 68k Amigas, from
 68030-class ECS/AGA systems through 68040/060 machines to PiStorm/Emu68.
 It supports native chipset and RTG output, local files, HTTP/HTTPS, HLS,
 IPTV and public YouTube playback.
+
+WHAT'S NEW IN 1.6.0
+
+YouTube
+  - Music videos play again. YouTube stopped offering many of them
+    (most Christmas songs, for one) as a single MP4. MintVID now plays
+    the separate video and sound streams together, for the whole video.
+    No account or login is needed.
+  - Low plays real 144p and 720p plays real 720p where YouTube has it.
+  - Tested on a real A1200 with a 68060 at 50 MHz: a full YouTube music
+    video on Quality Low with Adaptive, start to finish, with the sound
+    in sync.
+  - On a PiStorm, mrberry plays them too, up to 720p on the VideoCore.
+  - YouTube cuts some videos off after 30-40 seconds. MintVID says so:
+    play the video again. It keeps what worked for the next video.
+
+Playback
+  - The playing time no longer flashes over the picture in RTG full
+    screen.
+  - A stream that stops early gives the reason instead of "ended".
 
 WHAT'S NEW IN 1.5.0 "SMOOTH OPERATOR"
 

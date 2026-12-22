@@ -1,51 +1,53 @@
 # MintVID changelog
 
-## Unreleased
-
-### Fixed
-
-- **YouTube videos play whole again.** The separate video and sound
-  streams used for videos with no muxed MP4 stopped after about a minute.
-  MintVID now asks a client whose links cover the whole video, passing on
-  the anonymous visitor ID that comes with every watch page. Quality Low
-  plays 144p and 720p plays 720p wherever YouTube has them; 360p still uses
-  the muxed MP4 when there is one. YouTube cuts every
-  video off after 30-40 seconds for about one visitor ID in three, and plays
-  them whole for the rest, so MintVID keeps its ID from one video to the
-  next (`ENVARC:MintVID.visitor`), as a browser keeps a cookie, and takes a
-  new one only after a cut-off. If that happens, play the video again.
-- **The playing time no longer flashes over the picture in RTG full screen.**
-  It was the window's title, painted over the video once a second and wiped
-  off by the next frame. A window still shows it in its title bar.
-- **Fewer connections during playback.** Videos fetched in pieces keep one
-  connection where the server allows it, instead of a new TLS handshake for
-  every piece.
-- **A YouTube video cut off part way no longer says "video ended".** For
-  the videos played from separate video and sound streams, YouTube stops
-  serving them after about the first minute unless the player has a
-  "proof of origin" token, which only YouTube's own apps and browsers can
-  make. MintVID read that refusal (HTTP 403) as the end of the file. It now
-  stops with a message saying why. Any fragmented MP4 of known length whose
-  download fails part way is reported the same way instead of ending
-  quietly.
-- **PiStorm (mrberry) explains YouTube videos it can't play.** When YouTube
-  offers a video only as separate video and sound streams, mrberry tried to
-  open the pair as a file name. It now says plainly that it can't play
-  those yet, and the controller shows the reason instead of "Could not open
-  the stream".
+## 1.6.0 - 2026-12-22
 
 ### Added
 
-- **YouTube videos with no muxed MP4 play again.** Since December 2026
-  YouTube no longer offers a combined picture-and-sound MP4 for much
-  major-label music (most Christmas songs, for one): every video failed with
-  "YouTube returned no compatible live HLS or muxed MP4". MintVID now asks
-  YouTube's iOS client for its separate H.264 video and AAC sound streams
-  and plays the two together: 144p on Quality Low, 360p otherwise (720p
-  when chosen and offered). Each stream reads about 40 seconds at a time,
-  because YouTube refuses one request for more than about a minute of it.
-  Videos that still have a muxed MP4 play from it as before; Android is now
-  asked twice rather than six times before the others are tried.
+- **YouTube videos with no muxed MP4 play, and play whole.** Since December
+  2026 YouTube no longer offers a combined picture-and-sound MP4 for much
+  major-label music (most Christmas songs, for one), and every such video
+  failed with "YouTube returned no compatible live HLS or muxed MP4". MintVID
+  now plays YouTube's separate H.264 video and AAC sound streams together,
+  passing on the anonymous visitor ID that comes with every watch page.
+  Quality Low plays 144p and 720p plays 720p wherever YouTube has them; 360p
+  still uses the muxed MP4 when there is one. No account or login is used.
+- **The same on a PiStorm.** `mrberry` plays the separate streams too, at up
+  to 720p on the VideoCore. It also plays fragmented MP4 files and streams.
+  Tested on an A600 PiStorm over WiFi. The separate Pi 4/CM4 decoder
+  (`videocodec.library`, in `mrplay`) has not been tested with these yet.
+- **The visitor ID is kept between videos** (`ENVARC:MintVID.visitor`), as a
+  browser keeps a cookie. YouTube cuts every video off after 30-40 seconds
+  for about one ID in three and plays them whole for the rest, so MintVID
+  takes a new one only after a cut-off. If that happens, play the video
+  again. Deleting the file resets the ID.
+
+### Fixed
+
+- **A video cut off part way no longer says "video ended".** When the server
+  refuses the rest (HTTP 403) or a download of known length fails, MintVID
+  and `mrberry` stop with a message saying why.
+- **720p no longer freezes every 15-35 seconds and then races to catch up.**
+  In fragmented MP4, MintVID read each fragment's data header only after
+  playing the fragment. At 720p that was too far back for the network buffer,
+  so an 8-byte read opened a new connection and fetched up to 4 MB again
+  (7.5 seconds on a PiStorm). It is now read in order.
+- **The playing time no longer flashes over the picture in RTG full screen.**
+  It was the window's title, painted over the video once a second and wiped
+  off by the next frame. A window still shows it in its title bar.
+- **PiStorm: no more log files that keep growing.** `mrberry` and
+  `berryvp.library` wrote `N76_HOST.TXT` and `N79_TRACE.TXT` beside the
+  program on every run and added to them each time. They are now written only
+  with **Log: On** in the YouTube and IPTV windows (which never reached
+  `mrberry` before) or `--time` from the Shell, to `RAM:`, and start again each
+  time. Copy the new `berryvp.library` to `LIBS:` too.
+- **Fewer connections during playback.** Videos fetched in pieces keep one
+  connection where the server allows it, instead of a new TLS handshake for
+  every piece.
+
+## 1.5.0 - 2026-12-09
+
+### Added
 
 - **Twitch live channels (experimental).** Give MintVID a channel address,
   `https://www.twitch.tv/<channel>`, from the Shell or the IPTV
@@ -64,26 +66,6 @@
   A channel that is offline, or one Twitch only streams at full size (small
   channels get no lower qualities), is named plainly instead of failing
   later.
-
-### Fixed
-
-- **HLS segments sent chunked with no length** now play from Twitch (some of
-  its edge servers do this).
-
-- **The PiStorm display modes only show on a PiStorm.** They were offered
-  whenever `mrberry` sat beside MintVID, so every machine the release was
-  unpacked on (a real 68030, UAE) listed them. Both GUIs now also check for
-  Emu68's `devicetree.resource`.
-
-### Changed
-
-- **Adaptive is the default VQ.** A fresh install, and an upgrade whose
-  saved controller settings are reset, start on Adaptive instead of Turbo.
-  Settings saved with another VQ choice keep it.
-
-## 1.5.0 - 2026-11-12
-
-### Added
 
 - **VideoCore decoding on a PiStorm.** With a Raspberry Pi 4 or CM4 and
   the VideoCore stack (`videocodec.library`), H.264 (8-bit 4:2:0
@@ -117,11 +99,24 @@
 
 ### Fixed
 
+- **HLS segments sent chunked with no length** now play from Twitch (some of
+  its edge servers do this).
+
+- **The PiStorm display modes only show on a PiStorm.** They were offered
+  whenever `mrberry` sat beside MintVID, so every machine the release was
+  unpacked on (a real 68030, UAE) listed them. Both GUIs now also check for
+  Emu68's `devicetree.resource`.
 - PiStorm window playback no longer leaves a black screen when the
   window closes, and Paula sound plays in the window and full screen.
 
 - Reconnecting to a live stream reopened the video decoder with codec data
   from the stream it had just closed.
+
+### Changed
+
+- **Adaptive is the default VQ.** A fresh install, and an upgrade whose
+  saved controller settings are reset, start on Adaptive instead of Turbo.
+  Settings saved with another VQ choice keep it.
 
 ## 1.4.1 - 2026-10-08
 

@@ -35,7 +35,7 @@ CFLAGS  += -DMR_HAVE_H264 $(LIBAVC_FLAGS) $(LIBAVC_GCC_FLAGS) \
 CORE     = core/mr_codec.c core/mr_source.c core/mr_http.c core/mr_hls.c \
            core/mr_youtube.c core/mr_twitch.c \
            core/mr_avc.c core/mr_demux.c core/mr_latm.c core/mr_mkv.c core/mr_avi.c core/mr_mov.c \
-           core/mr_ts.c core/mr_fmp4.c core/mr_ps.c \
+           core/mr_ts.c core/mr_fmp4.c core/mr_dash.c core/mr_ps.c \
            core/mr_raw_mjpeg.c core/mr_raw_mpeg4.c \
            core/mr_cinepak.c core/mr_dither.c core/mr_ham.c core/mr_ham_m68k.S core/mr_scale.c \
            core/mr_c2p.c core/mr_mjpeg.c core/picojpeg.c core/mr_mpeg1.c \
@@ -737,6 +737,30 @@ check-http: mr_decode mr_youtube_check mr_source_buffer_check
 	    || sh tests/gen_assets.sh
 	sh tests/run_http_check.sh ./mr_decode http
 	python3 tests/check_http_range_keep.py ./mr_decode
+	$(MAKE) mr_dash_check mr_dash_check_mrberry
+	python3 tests/check_dash_pair.py ./mr_dash_check ./mr_dash_check_mrberry
+
+# The demuxers with separate video and sound streams, MintVID's own and
+# mrberry's (its core files over ours, as pistorm/mrberry/build.sh does).
+DASH_CHECK_CORE = mr_demux.c mr_mkv.c mr_mov.c mr_fmp4.c mr_dash.c mr_ts.c \
+                  mr_ps.c mr_avi.c mr_raw_mjpeg.c mr_raw_mpeg4.c mr_source.c \
+                  mr_latm.c mr_mpeg4.c mr_rawvideo.c mr_yuv.c mr_avc.c \
+                  mr_http.c mr_hls.c mr_youtube.c mr_twitch.c
+DASH_CHECK_CC = $(CC) -O1 -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
+                -Wno-unused-function -Wno-sign-compare
+
+mr_dash_check: tests/mr_dash_check.c $(addprefix core/,$(DASH_CHECK_CORE)) $(HEADERS)
+	$(DASH_CHECK_CC) -Icore -o $@ tests/mr_dash_check.c \
+	    $(addprefix core/,$(DASH_CHECK_CORE)) -lm
+
+mr_dash_check_mrberry: tests/mr_dash_check.c $(addprefix core/,$(DASH_CHECK_CORE)) \
+                       $(HEADERS) $(wildcard ../pistorm/mrberry/core/*)
+	rm -rf build/dash_check_mrberry
+	mkdir -p build/dash_check_mrberry/core
+	cp core/* build/dash_check_mrberry/core/
+	cp ../pistorm/mrberry/core/* build/dash_check_mrberry/core/
+	$(DASH_CHECK_CC) -Ibuild/dash_check_mrberry/core -o $@ tests/mr_dash_check.c \
+	    $(addprefix build/dash_check_mrberry/core/,$(DASH_CHECK_CORE)) -lm
 
 mr_http_resume_check: tests/mr_http_resume_check.c $(CORE) $(HEADERS) | check-libavc
 	$(CC) $(CFLAGS) -DMR_HTTP_HAVE_OPENSSL \
@@ -789,6 +813,7 @@ clean:
 	      mr_mpeg1_audio_time_check_base.out mr_mpeg1_audio_time_check_skip.out
 	rm -f mr_h264_m68k_check
 	rm -f mr_h264_mc_degrade_check
+	rm -rf mr_dash_check mr_dash_check_mrberry build/dash_check_mrberry
 	rm -f mr_iptv_check mr_youtube_check mr_youtube_search_check mr_source_buffer_check
 	rm -rf $(HOSTOBJ)
 
