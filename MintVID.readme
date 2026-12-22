@@ -21,6 +21,9 @@ YouTube
     the separate video and sound streams together, for the whole video.
     No account or login is needed.
   - Low plays real 144p and 720p plays real 720p where YouTube has it.
+  - Tested on a real A1200 with a 68060 at 50 MHz: a full YouTube music
+    video on Quality Low with Adaptive, start to finish, with the sound
+    in sync.
   - On a PiStorm, mrberry plays them too, up to 720p on the VideoCore.
   - YouTube cuts some videos off after 30-40 seconds. MintVID says so:
     play the video again. It keeps what worked for the next video.

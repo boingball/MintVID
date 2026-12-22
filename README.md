@@ -43,6 +43,8 @@ Voodoo3/Permedia-class boards.
   account or login.
 - **Real 144p and 720p:** Low and 720p get those sizes where YouTube has
   them.
+- **Tested on a real A1200 with a 68060 at 50 MHz:** a full YouTube music
+  video on Quality Low with Adaptive, start to finish, with the sound in sync.
 - **The same on a PiStorm:** `mrberry` plays them at up to 720p on the
   VideoCore.
 - **No more clock flashing over the picture** in RTG full screen, and a

@@ -80,6 +80,9 @@ Topics:
     whole video. No account or login is needed.
   - @{b}Real 144p and 720p.@{ub} Low and 720p get those sizes where
     YouTube has them.
+  - @{b}Tested on a real A1200 with a 68060 at 50 MHz:@{ub} a full
+    YouTube music video on Quality Low with Adaptive, start to finish,
+    with the sound in sync.
   - @{b}The same on a PiStorm.@{ub} mrberry plays them at up to 720p on
     the VideoCore.
   - The playing time no longer flashes over the picture in RTG full
