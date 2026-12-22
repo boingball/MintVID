@@ -443,6 +443,7 @@ drain_decoded_output:
         }
     }
     printf("decoded %d frames\n", frame);
+    if (mr_demux_failure(dx)) printf("stopped early: %s\n", mr_demux_failure(dx));
 #ifdef MR_HAVE_H264
     if (do_time && frame) {
         /* mc/deblock/recon/intra are timed as many small clock() calls (one

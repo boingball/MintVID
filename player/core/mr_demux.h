@@ -111,6 +111,9 @@ mr_demux    *mr_demux_open_file_ex(const char *path,
  * or malformed AVI/MOV/TS into memory as a raw stream. */
 int          mr_demux_is_file_backed_container(const char *path);
 const char  *mr_demux_last_open_error(void);
+/* Why mr_demux_next_packet() stopped before the end, when it was not the
+ * end: the server refused or a read failed (NULL after a normal end). */
+const char  *mr_demux_failure(const mr_demux *d);
 mr_status    mr_demux_next_packet(mr_demux *d, mr_packet *pkt);
 void         mr_demux_set_service(mr_demux *d, mr_demux_service_fn fn,
                                   void *opaque);

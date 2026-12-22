@@ -12,6 +12,13 @@
 #define FMP4_SAMPLES_MAX 65536u             /* per track and fragment      */
 /* Like the other demuxers, the end of the input is MR_EAGAIN. */
 #define FMP4_END MR_EAGAIN
+/* A read that failed inside a stream of known length is not its end: the
+ * server refused or the connection broke (YouTube answers 403 when it stops
+ * serving a stream). Say so (MR_ERR) instead of ending quietly. A live
+ * stream of unknown length still ends at its first failed read. */
+#define READ_FAILED(f, off) \
+    ((f)->len != MR_SOURCE_LEN_UNKNOWN && (size_t)(off) < (f)->len ? \
+     ((f)->read_failed = 1, MR_ERR) : FMP4_END)
 #define SAMPLE_IS_NON_SYNC 0x00010000u
 
 static uint64_t rb64(const uint8_t *p)
@@ -345,13 +352,15 @@ static mr_status next_top_box(mr_fmp4 *f)
     uint32_t type;
     size_t start = f->cursor, header = 8;
     mr_status st = MR_OK;
-    if ((f->len != MR_SOURCE_LEN_UNKNOWN && (start > f->len || f->len - start < 8)) ||
-        !mr_source_read_at(f->source, start, head, 8))
-        return FMP4_END;
+    if (f->len != MR_SOURCE_LEN_UNKNOWN && (start > f->len || f->len - start < 8))
+        return FMP4_END;                          /* the real end            */
+    if (!mr_source_read_at(f->source, start, head, 8))
+        return READ_FAILED(f, start);
     size = mr_rb32(head);
     type = mr_rb32(head + 4);
     if (size == 1) {
-        if (!mr_source_read_at(f->source, start + 8, head + 8, 8)) return FMP4_END;
+        if (!mr_source_read_at(f->source, start + 8, head + 8, 8))
+            return READ_FAILED(f, start + 8);
         size = rb64(head + 8);
         header = 16;
     }
@@ -366,7 +375,7 @@ static mr_status next_top_box(mr_fmp4 *f)
             if (!moov) return MR_ENOMEM;
             if (!mr_source_read_at(f->source, start + header, moov, len)) {
                 free(moov);
-                return FMP4_END;
+                return READ_FAILED(f, start + header);
             }
             st = f->audio_only ? read_audio_moov(f, moov, len)
                                : read_moov(f, moov, len);
@@ -380,7 +389,7 @@ static mr_status next_top_box(mr_fmp4 *f)
                 return MR_EFORMAT;
             if (!reserve(&f->scratch, &f->scratch_cap, len + 1)) return MR_ENOMEM;
             if (!mr_source_read_at(f->source, start + header, f->scratch, len))
-                return FMP4_END;
+                return READ_FAILED(f, start + header);
             clear_samples(f);
             st = read_moof(f, f->scratch, len, start);
             if (st != MR_OK) clear_samples(f);
@@ -440,7 +449,7 @@ static mr_status video_packet(mr_fmp4 *f, const mr_fmp4_sample *s, mr_packet *pk
     body = f->packet + lead;
     if (f->nal_length_size == 4) {
         uint32_t at = 0;
-        if (!mr_source_read_at(f->source, s->off, body, len)) return FMP4_END;
+        if (!mr_source_read_at(f->source, s->off, body, len)) return READ_FAILED(f, s->off);
         while (at < len) {
             uint32_t n;
             if (len - at < 4) return MR_EFORMAT;
@@ -454,7 +463,7 @@ static mr_status video_packet(mr_fmp4 *f, const mr_fmp4_sample *s, mr_packet *pk
         uint32_t out = 0;
         mr_status st;
         if (!reserve(&f->scratch, &f->scratch_cap, (size_t)len + 1)) return MR_ENOMEM;
-        if (!mr_source_read_at(f->source, s->off, f->scratch, len)) return FMP4_END;
+        if (!mr_source_read_at(f->source, s->off, f->scratch, len)) return READ_FAILED(f, s->off);
         st = mr_avcc_sample_to_annexb(f->scratch, len, f->nal_length_size, body,
                                       (uint32_t)(f->packet_cap - lead), &out);
         if (st == MR_ENOMEM) {
@@ -487,7 +496,7 @@ static mr_status audio_packet(mr_fmp4 *f, const mr_fmp4_sample *s, mr_packet *pk
     p[3] |= (uint8_t)(total >> 11);
     p[4] = (uint8_t)(total >> 3);
     p[5] |= (uint8_t)((total & 7u) << 5);
-    if (!mr_source_read_at(f->source, s->off, p + 7, s->size)) return FMP4_END;
+    if (!mr_source_read_at(f->source, s->off, p + 7, s->size)) return READ_FAILED(f, s->off);
     pkt->data = p;
     pkt->len = total;
     pkt->is_video = 0;

@@ -62,6 +62,7 @@ struct mr_demux {
         } dash;
     } u;
     mr_source *owned_source;
+    char failure[200];            /* why packets stopped, if not the end    */
 };
 
 size_t mr_demux_source_buffer_capacity(const mr_demux *d)
@@ -249,6 +250,22 @@ static mr_demux *open_dash(const char *path, const struct mr_http_options *optio
     return d;
 }
 
+/* Remember why a stream stopped early: the source's own words, or for
+ * YouTube's refusal (HTTP 403 part way through) what it means. */
+static void note_failure(mr_demux *d)
+{
+    const char *why = mr_source_last_error();
+    if (d->failure[0]) return;
+    if (d->kind == MR_CONTAINER_DASH && why && strstr(why, "403"))
+        snprintf(d->failure, sizeof d->failure, "%s",
+                 "YouTube stopped sending this video (HTTP 403). Without a "
+                 "token only YouTube's own apps can make, it allows only about "
+                 "the first minute of videos like this one");
+    else
+        snprintf(d->failure, sizeof d->failure, "stream stopped early: %s",
+                 why && *why ? why : "read failed");
+}
+
 /* The next packet of the two streams in time order. Each stream's packet
  * stays valid until that stream is read again, which only happens after
  * the one handed out has been used. */
@@ -260,12 +277,24 @@ static mr_status dash_next_packet(mr_demux *d, mr_packet *pkt)
         d->u.dash.video_status = mr_fmp4_next_packet(&d->u.dash.video, v);
         if (d->u.dash.video_status == MR_OK) d->u.dash.have_video = 1;
         else d->u.dash.video_done = 1;
+        if (d->u.dash.video_status != MR_OK && d->u.dash.video_status != MR_EAGAIN) {
+            note_failure(d);                     /* refused: stop both     */
+            d->u.dash.audio_done = 1;
+            d->u.dash.have_audio = 0;
+            return d->u.dash.video_status;
+        }
     }
     if (!d->u.dash.have_audio && !d->u.dash.audio_done) {
         memset(a, 0, sizeof *a);
         d->u.dash.audio_status = mr_fmp4_next_packet(&d->u.dash.audio, a);
         if (d->u.dash.audio_status == MR_OK) d->u.dash.have_audio = 1;
         else d->u.dash.audio_done = 1;
+        if (d->u.dash.audio_status != MR_OK && d->u.dash.audio_status != MR_EAGAIN) {
+            note_failure(d);                     /* refused: stop both     */
+            d->u.dash.video_done = 1;
+            d->u.dash.have_video = 0;
+            return d->u.dash.audio_status;
+        }
     }
     /* Sound first when it is due no later than the picture. */
     if (d->u.dash.have_audio &&
@@ -408,6 +437,11 @@ int mr_demux_is_file_backed_container(const char *path)
            kind == MR_CONTAINER_TS || kind == MR_CONTAINER_MKV;
 }
 
+const char *mr_demux_failure(const mr_demux *d)
+{
+    return d && d->failure[0] ? d->failure : NULL;
+}
+
 const char *mr_demux_last_open_error(void)
 {
     return mr_source_last_error();
@@ -429,7 +463,10 @@ mr_status mr_demux_next_packet(mr_demux *d, mr_packet *pkt)
     if (d->kind == MR_CONTAINER_AVI) status = mr_avi_next_packet(&d->u.avi, pkt);
     else if (d->kind == MR_CONTAINER_MOV) status = mr_mov_next_packet(&d->u.mov, pkt);
     else if (d->kind == MR_CONTAINER_TS) status = mr_ts_next_packet(&d->u.ts, pkt);
-    else if (d->kind == MR_CONTAINER_FMP4) status = mr_fmp4_next_packet(&d->u.fmp4, pkt);
+    else if (d->kind == MR_CONTAINER_FMP4) {
+        status = mr_fmp4_next_packet(&d->u.fmp4, pkt);
+        if (status == MR_ERR && d->u.fmp4.read_failed) note_failure(d);
+    }
     else if (d->kind == MR_CONTAINER_DASH) status = dash_next_packet(d, pkt);
     else if (d->kind == MR_CONTAINER_PS || d->kind == MR_CONTAINER_MPEG_ES)
         status = mr_ps_next_packet(&d->u.ps, pkt);

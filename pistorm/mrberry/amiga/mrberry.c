@@ -2518,6 +2518,17 @@ static mr_demux *mrb_open_url_inner(const char *url)
             hls_fetch_stop();
             return NULL;
         }
+        if (kind == MR_YOUTUBE_MEDIA_DASH) {
+            /* mrplay plays these (as far as YouTube allows); mrberry's own
+             * demuxer has no fragmented-MP4 pair yet. Say so rather than
+             * trying the "mrdash:" pair as a file name. */
+            mr_source_set_error("YouTube offers this video only as separate "
+                                "video and sound streams, which mrberry cannot "
+                                "play yet (and YouTube allows only about the "
+                                "first minute of them): try MintVID's own player");
+            hls_fetch_stop();
+            return NULL;
+        }
         path = media;
         use = &opts;
         printf("YouTube: %s\n",
@@ -2872,7 +2883,8 @@ int main(int argc, char **argv)
         if (!d) {
             printf("Error: cannot open stream: %s\n", mr_source_last_error());
             p06_status_write(P06_STATE_ERROR, mrb_codec_label,
-                             "Could not open the stream");
+                             *mr_source_last_error() ? mr_source_last_error()
+                                                     : "Could not open the stream");
             return 10;
         }
         /* MintVID: chat beside the window; full screen covers the Workbench. */
