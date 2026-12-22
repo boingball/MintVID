@@ -15,6 +15,7 @@
 #include "../core/mr_hls.h"
 #include "hls_fetch.h"
 #include "mr_tls_pref.h"
+#include "mr_visitor_file.h"
 #include <exec/types.h>
 #include <dos/dos.h>
 #include <intuition/intuition.h>
@@ -314,6 +315,7 @@ static void n76_hlog(const char *s);
  * saved in <film>.t, which a stream has none of, so both ended playback.
  * For streams they are ignored instead. */
 static int mrb_stream;
+static char mrb_stream_failure[200];   /* why it stopped early, if it did */
 static ULONG mrb_net_send_us;   /* MRB_NET: time inside SendVideo */
 static int v9682_full;                 /* v96.82: F in the video window */
 /* v96.85: Tab / Shift-Tab = next / previous chapter (MKV), without
@@ -2509,31 +2511,25 @@ static mr_demux *mrb_open_url_inner(const char *url)
     base.hls_max_width = 1280;
     base.hls_max_height = 720;
     base.hls_max_fps = 30;
-    base.youtube_prefer_muxed = 1;
     if (mr_youtube_is_url(url)) {
         p06_status_write(P06_STATE_OPENING, mrb_codec_label,
                          "Resolving YouTube media...");
+        mr_visitor_load();
         if (!mr_youtube_http_options_init(&opts, &base) ||
             !mr_youtube_resolve_media(url, &opts, media, sizeof media, &kind) ||
             !mr_youtube_media_http_options_init(&opts, &opts)) {
             hls_fetch_stop();
             return NULL;
         }
-        if (kind == MR_YOUTUBE_MEDIA_DASH) {
-            /* mrplay plays these; mrberry's own demuxer has no fragmented-MP4
-             * pair yet. Say so rather than trying the "mrdash:" pair as a
-             * file name. */
-            mr_source_set_error("YouTube offers this video only as separate "
-                                "video and sound streams, which mrberry cannot "
-                                "play yet: try MintVID's own player");
-            hls_fetch_stop();
-            return NULL;
-        }
+        if (kind == MR_YOUTUBE_MEDIA_DASH)
+            mr_visitor_save(mr_youtube_last_visitor());
         path = media;
         use = &opts;
         printf("YouTube: %s\n",
                kind == MR_YOUTUBE_MEDIA_HLS ? "live HLS" :
-               kind == MR_YOUTUBE_MEDIA_HLS_VOD ? "recorded HLS" : "progressive MP4");
+               kind == MR_YOUTUBE_MEDIA_HLS_VOD ? "recorded HLS" :
+               kind == MR_YOUTUBE_MEDIA_DASH ? "separate video and sound" :
+               "progressive MP4");
     } else if (mr_twitch_is_url(url)) {
         p06_status_write(P06_STATE_OPENING, mrb_codec_label,
                          "Resolving Twitch channel...");
@@ -2936,7 +2932,9 @@ int main(int argc, char **argv)
     DBG_PRINTF("MintVID demux: %s, H.264 %dx%d, config=%lu bytes\n",
            mr_demux_container_name(d), vi->width, vi->height,
            (unsigned long)vi->config_len);
-    ac309i_is_mov = !strcmp(mr_demux_container_name(d), "MOV");
+    /* MintVID: YouTube's separate streams are MP4 too: whole, timed frames. */
+    ac309i_is_mov = !strcmp(mr_demux_container_name(d), "MOV") ||
+                    !strcmp(mr_demux_container_name(d), "DASH");
     ai = mr_demux_audio(d);
     if (mr_mkv_atrack_count) {                            /* MKA1 */
         if (mr_mkv_audio_want_bad)
@@ -3611,6 +3609,14 @@ int main(int argc, char **argv)
     }
 
     p54_demux_eof = (st == MR_EAGAIN);
+    /* MintVID: a stream the server stopped serving is not "Finished". */
+    if (!aborted && mr_demux_failure(d)) {
+        snprintf(mrb_stream_failure, sizeof mrb_stream_failure, "%s",
+                 mr_demux_failure(d));
+        /* That visitor ID gets every video cut off: take a new one next. */
+        if (*mr_youtube_last_visitor() && strstr(mrb_stream_failure, "403"))
+            mr_visitor_forget();
+    }
     if (aborted) {
         DBG_PRINTF("Ctrl-C: stopping video and returning to Workbench.\n");
     } else if (st != MR_EAGAIN) {
@@ -3814,6 +3820,14 @@ int main(int argc, char **argv)
         p06_status_write(P06_STATE_ERROR, mrb_codec_label,
                          "VideoCore cleanup failed");
         return 20;
+    }
+
+    if (mrb_stream_failure[0]) {
+        printf("%s\n", mrb_stream_failure);
+        p06_status_write(P06_STATE_ERROR, mrb_codec_label, mrb_stream_failure);
+        n76_hlog("MINTVID_STREAM_STOPPED_EARLY");
+        if (n76_hostlog) fclose(n76_hostlog);
+        return 10;
     }
 
     /* P96W78: "Paused" with ENDED = Paula pause; MintVID-pi offers Play.

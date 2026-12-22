@@ -49,6 +49,9 @@ player/mr_aspect_check
 player/mr_h264_m68k_check
 player/mr_h264_mc_degrade_check
 player/mr_iptv_check
+player/mr_dash_check
+player/mr_dash_check_mrberry
+player/build/
 player/mr_youtube_check
 player/mr_youtube_search_check
 player/mr_hls_override_check

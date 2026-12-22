@@ -8,6 +8,7 @@
 #include "mr_avi.h"
 #include "mr_mov.h"
 #include "mr_fmp4.h"
+#include "mr_dash.h"
 #include "mr_ts.h"
 #include "mr_ps.h"
 #include "mr_source.h"
@@ -52,28 +53,26 @@ struct mr_demux {
         mr_raw_mjpeg raw_mjpeg;
         mr_raw_mpeg4 raw_mpeg4;
         mr_mkv mkv;
-        struct {                  /* MR_CONTAINER_DASH                      */
-            mr_fmp4    video, audio;
-            mr_source *audio_source;          /* (video's is owned_source)  */
-            mr_packet  next_video, next_audio;    /* the next of each, read */
-            int        have_video, have_audio;    /* ahead to pick the first */
-            int        video_done, audio_done;
-            mr_status  video_status, audio_status;
-        } dash;
+        mr_dash dash;
     } u;
     mr_source *owned_source;
     char failure[200];            /* why packets stopped, if not the end    */
-    int minute_only;              /* DASH links of the IOS client           */
 };
+
+/* The source the picture comes from. */
+static const mr_source *main_source(const mr_demux *d)
+{
+    return d->kind == MR_CONTAINER_DASH ? d->u.dash.video_source : d->owned_source;
+}
 
 size_t mr_demux_source_buffer_capacity(const mr_demux *d)
 {
-    return d ? mr_source_buffer_capacity(d->owned_source) : 0;
+    return d ? mr_source_buffer_capacity(main_source(d)) : 0;
 }
 
 int mr_demux_source_is_cached(const mr_demux *d)
 {
-    return d ? mr_source_is_memory_cached(d->owned_source) : 0;
+    return d ? mr_source_is_memory_cached(main_source(d)) : 0;
 }
 
 /* AVI  = 'RIFF' .... 'AVI '   ;  MOV = an early 'ftyp'/'moov'/'mdat' atom;
@@ -158,160 +157,32 @@ mr_demux *mr_demux_open(const uint8_t *buf, size_t len)
     return d;
 }
 
-/* A number URL parameter ("clen=", "dur="), as an integer; 0 if none. */
-static unsigned long url_number(const char *url, const char *name)
-{
-    size_t n = strlen(name);
-    const char *p = strchr(url, '?');
-    while (p) {
-        p++;
-        if (!strncmp(p, name, n) && p[n] == '=') return strtoul(p + n + 1, NULL, 10);
-        p = strchr(p, '&');
-    }
-    return 0;
-}
-
-/* googlevideo refuses (403) a ranged request covering more than about a
- * minute of the stream: 1 MB of 144p video is almost two. So each stream
- * asks for about 40 seconds at a time, from its size and length (clen=,
- * dur=), and never more than the progressive downloads' 1 MB. */
-static void dash_range_chunk(mr_http_options *o, const char *url)
-{
-    unsigned long bytes = url_number(url, "clen"), seconds = url_number(url, "dur");
-    size_t chunk = 1024UL * 1024UL;
-    if (bytes && seconds) {
-        unsigned long per_40s = bytes / seconds * 40UL;
-        if (per_40s < chunk) chunk = per_40s < 65536UL ? 65536UL : per_40s;
-    } else {
-        chunk = 256UL * 1024UL;
-    }
-    o->range_chunk_bytes = chunk;
-}
-
-/* "mrdash:VIDEO|AUDIO": two fragmented MP4 streams over HTTP, opened side by
- * side. Each reads forward through its own connection. */
+/* A stream pair: the two sources belong to the mr_dash. */
 static mr_demux *open_dash(const char *path, const struct mr_http_options *options)
 {
-    static char video_url[MR_HTTP_URL_MAX], audio_url[MR_HTTP_URL_MAX];
-    const char *urls = path + sizeof MR_YOUTUBE_DASH_PREFIX - 1;
-    const char *bar = strchr(urls, '|');
-    mr_source *video, *audio;
-    mr_demux *d;
-    size_t n;
-    if (!bar || (n = (size_t)(bar - urls)) >= sizeof video_url ||
-        strlen(bar + 1) >= sizeof audio_url) {
-        mr_source_set_error("malformed DASH stream pair");
-        return NULL;
-    }
-    memcpy(video_url, urls, n);
-    video_url[n] = '\0';
-    strcpy(audio_url, bar + 1);
-    if (options) {
-        static mr_http_options vo, ao;
-        vo = *options;
-        ao = *options;
-        dash_range_chunk(&vo, video_url);
-        dash_range_chunk(&ao, audio_url);
-        video = mr_http_source_open_ex(video_url, &vo);
-        if (!video) return NULL;
-        audio = mr_http_source_open_ex(audio_url, &ao);
-    } else {
-        video = mr_http_source_open_ex(video_url, options);
-        if (!video) return NULL;
-        audio = mr_http_source_open_ex(audio_url, options);
-    }
-    if (!audio) { mr_source_close(video); return NULL; }
-    d = (mr_demux *)calloc(1, sizeof *d);
+    mr_demux *d = (mr_demux *)calloc(1, sizeof *d);
     if (!d) {
         mr_source_set_error("not enough memory for demuxer");
-        mr_source_close(video);
-        mr_source_close(audio);
         return NULL;
     }
     d->kind = MR_CONTAINER_DASH;
-    d->owned_source = video;
-    d->u.dash.audio_source = audio;
-    d->minute_only = strstr(video_url, "c=IOS") != NULL;
-    if (mr_fmp4_open_source(&d->u.dash.video, video, mr_source_length(video)) != MR_OK) {
-        if (!*mr_source_last_error()) mr_source_set_error("unsupported DASH video stream");
-        mr_fmp4_close(&d->u.dash.video);
-        mr_source_close(video);
-        mr_source_close(audio);
+    if (!mr_dash_open(&d->u.dash, path, options)) {
         free(d);
         return NULL;
-    }
-    if (mr_fmp4_open_audio_source(&d->u.dash.audio, audio, mr_source_length(audio)) != MR_OK) {
-        /* No usable sound: play the picture on its own. */
-        printf("DASH: sound stream unusable (%s); video only\n", mr_source_last_error());
-        mr_fmp4_close(&d->u.dash.audio);
-        mr_source_close(audio);
-        d->u.dash.audio_source = NULL;
-        d->u.dash.audio_done = 1;
-        d->u.dash.audio_status = MR_EAGAIN;
     }
     return d;
 }
 
-/* Remember why a stream stopped early: the source's own words, or for
- * YouTube's refusal (HTTP 403 part way through) what it means. */
+/* Remember why a stream stopped early, if it did not simply end. */
 static void note_failure(mr_demux *d)
 {
     const char *why = mr_source_last_error();
     if (d->failure[0]) return;
-    if (d->kind == MR_CONTAINER_DASH && why && strstr(why, "403"))
-        snprintf(d->failure, sizeof d->failure, "%s", d->minute_only
-                 ? "YouTube only offered the start of this video (HTTP 403)"
-                 : "YouTube cut this video off (HTTP 403). Play it again");
+    if (d->kind == MR_CONTAINER_DASH)
+        mr_dash_failure(&d->u.dash, d->failure, sizeof d->failure);
     else
         snprintf(d->failure, sizeof d->failure, "stream stopped early: %s",
                  why && *why ? why : "read failed");
-}
-
-/* The next packet of the two streams in time order. Each stream's packet
- * stays valid until that stream is read again, which only happens after
- * the one handed out has been used. */
-static mr_status dash_next_packet(mr_demux *d, mr_packet *pkt)
-{
-    mr_packet *v = &d->u.dash.next_video, *a = &d->u.dash.next_audio;
-    if (!d->u.dash.have_video && !d->u.dash.video_done) {
-        memset(v, 0, sizeof *v);
-        d->u.dash.video_status = mr_fmp4_next_packet(&d->u.dash.video, v);
-        if (d->u.dash.video_status == MR_OK) d->u.dash.have_video = 1;
-        else d->u.dash.video_done = 1;
-        if (d->u.dash.video_status != MR_OK && d->u.dash.video_status != MR_EAGAIN) {
-            note_failure(d);                     /* refused: stop both     */
-            d->u.dash.audio_done = 1;
-            d->u.dash.have_audio = 0;
-            return d->u.dash.video_status;
-        }
-    }
-    if (!d->u.dash.have_audio && !d->u.dash.audio_done) {
-        memset(a, 0, sizeof *a);
-        d->u.dash.audio_status = mr_fmp4_next_packet(&d->u.dash.audio, a);
-        if (d->u.dash.audio_status == MR_OK) d->u.dash.have_audio = 1;
-        else d->u.dash.audio_done = 1;
-        if (d->u.dash.audio_status != MR_OK && d->u.dash.audio_status != MR_EAGAIN) {
-            note_failure(d);                     /* refused: stop both     */
-            d->u.dash.video_done = 1;
-            d->u.dash.have_video = 0;
-            return d->u.dash.audio_status;
-        }
-    }
-    /* Sound first when it is due no later than the picture. */
-    if (d->u.dash.have_audio &&
-        (!d->u.dash.have_video || a->pts_us <= v->pts_us)) {
-        *pkt = *a;
-        d->u.dash.have_audio = 0;
-        return MR_OK;
-    }
-    if (d->u.dash.have_video) {
-        *pkt = *v;
-        d->u.dash.have_video = 0;
-        return MR_OK;
-    }
-    /* Both over: the picture's end decides how it ended. */
-    return d->u.dash.video_status != MR_OK ? d->u.dash.video_status
-                                           : d->u.dash.audio_status;
 }
 
 mr_demux *mr_demux_open_file_ex(const char *path,
@@ -326,7 +197,7 @@ mr_demux *mr_demux_open_file_ex(const char *path,
     mr_source *source;
 
     if (!path) return NULL;
-    if (!strncmp(path, MR_YOUTUBE_DASH_PREFIX, sizeof MR_YOUTUBE_DASH_PREFIX - 1))
+    if (mr_dash_is_pair(path))
         return open_dash(path, options);
     /* A YouTube page resolved here may come back as DASH: two streams. */
     if (mr_youtube_is_url(path)) {
@@ -425,7 +296,7 @@ int mr_demux_is_file_backed_container(const char *path)
     mr_source *source;
     if (!path) return 0;
     if (mr_source_is_url(path) ||
-        !strncmp(path, MR_YOUTUBE_DASH_PREFIX, sizeof MR_YOUTUBE_DASH_PREFIX - 1))
+        mr_dash_is_pair(path))
         return 1;
     source = mr_source_open(path);
     if (!source) return 0;
@@ -468,7 +339,10 @@ mr_status mr_demux_next_packet(mr_demux *d, mr_packet *pkt)
         status = mr_fmp4_next_packet(&d->u.fmp4, pkt);
         if (status == MR_ERR && d->u.fmp4.read_failed) note_failure(d);
     }
-    else if (d->kind == MR_CONTAINER_DASH) status = dash_next_packet(d, pkt);
+    else if (d->kind == MR_CONTAINER_DASH) {
+        status = mr_dash_next_packet(&d->u.dash, pkt);
+        if (status != MR_OK && status != MR_EAGAIN) note_failure(d);
+    }
     else if (d->kind == MR_CONTAINER_PS || d->kind == MR_CONTAINER_MPEG_ES)
         status = mr_ps_next_packet(&d->u.ps, pkt);
     else if (d->kind == MR_CONTAINER_MKV) status = mr_mkv_next_packet(&d->u.mkv, pkt);
@@ -522,15 +396,7 @@ void mr_demux_rewind(mr_demux *d)
     else if (d->kind == MR_CONTAINER_MOV) mr_mov_rewind(&d->u.mov);
     else if (d->kind == MR_CONTAINER_TS) mr_ts_rewind(&d->u.ts);
     else if (d->kind == MR_CONTAINER_FMP4) mr_fmp4_rewind(&d->u.fmp4);
-    else if (d->kind == MR_CONTAINER_DASH) {
-        mr_fmp4_rewind(&d->u.dash.video);
-        if (d->u.dash.audio_source) {
-            mr_fmp4_rewind(&d->u.dash.audio);
-            d->u.dash.audio_done = 0;
-        }
-        d->u.dash.video_done = 0;
-        d->u.dash.have_video = d->u.dash.have_audio = 0;
-    }
+    else if (d->kind == MR_CONTAINER_DASH) mr_dash_rewind(&d->u.dash);
     else if (d->kind == MR_CONTAINER_PS || d->kind == MR_CONTAINER_MPEG_ES)
         mr_ps_rewind(&d->u.ps);
     else if (d->kind == MR_CONTAINER_MKV) mr_mkv_rewind(&d->u.mkv);
@@ -571,13 +437,7 @@ void mr_demux_close(mr_demux *d)
     else if (d->kind == MR_CONTAINER_MOV) mr_mov_close(&d->u.mov);
     else if (d->kind == MR_CONTAINER_TS) mr_ts_close(&d->u.ts);
     else if (d->kind == MR_CONTAINER_FMP4) mr_fmp4_close(&d->u.fmp4);
-    else if (d->kind == MR_CONTAINER_DASH) {
-        mr_fmp4_close(&d->u.dash.video);
-        if (d->u.dash.audio_source) {
-            mr_fmp4_close(&d->u.dash.audio);
-            mr_source_close(d->u.dash.audio_source);
-        }
-    }
+    else if (d->kind == MR_CONTAINER_DASH) mr_dash_close(&d->u.dash);
     else if (d->kind == MR_CONTAINER_PS) mr_ps_close(&d->u.ps);
     else if (d->kind == MR_CONTAINER_MKV) mr_mkv_close(&d->u.mkv);
     if (d->owned_source) mr_source_close(d->owned_source);

@@ -2185,6 +2185,13 @@ second); before, PiStorm only ever showed "Resolving YouTube media..." and
 the VideoCore path, and whether segment fetches stall it, are unknown. mrberry has none of mrplay's
 live-resync or reconnect logic.
 
+**Separate video and sound streams (YouTube DASH).** `core/mr_dash.c` holds the
+"mrdash:VIDEO|AUDIO" pair for both players; `core/mr_demux.c` and mrberry's
+overlay of it both call it. `tests/check_dash_pair.py` (in `make check-http`)
+builds both demuxers and requires identical packets. mrberry always asks for up
+to 720p, treats the pair like a MOV (whole, timed frames) and reports a 403 part
+way as `ERROR`. Not yet run on a PiStorm.
+
 A second entry, "PiStorm (VideoCore, Amiga audio)" (`MR_DISPLAY_PISTORM_PAULA`,
 appended after it), starts `mrberry --paula`. The sound is then decoded on the
 68k with MintVID's own decoders and played through `audio_paula.c`, so it

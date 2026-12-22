@@ -35,6 +35,22 @@ Voodoo3/Permedia-class boards.
 
 ![MintVID playing an LGR YouTube video on AmigaOS](player/amiga/art/MintVID-YouTube.png)
 
+## What's new in 1.6.0
+
+- **YouTube music videos play again:** YouTube stopped offering many videos
+  (most Christmas songs, for one) as a single MP4. MintVID now plays the
+  separate video and sound streams together, for the whole video, with no
+  account or login.
+- **Real 144p and 720p:** Low and 720p get those sizes where YouTube has
+  them.
+- **The same on a PiStorm:** `mrberry` plays them at up to 720p on the
+  VideoCore.
+- **No more clock flashing over the picture** in RTG full screen, and a
+  stream that stops early says why.
+
+YouTube cuts some videos off after 30-40 seconds. MintVID says so; play the
+video again.
+
 ## What's new in 1.5.0
 
 - **VideoCore decoding on a PiStorm:** with a Raspberry Pi 4 or CM4 and
@@ -276,7 +292,7 @@ track, subtitles).
 | Container-agnostic demux (auto-detect) | ✅ |
 | AVI, QuickTime MOV/MP4, Matroska/MKV and MPEG-TS/M2TS demuxers | ✅ packet-streamed from disk or HTTP(S); no whole-file allocation |
 | HTTP/HTTPS URL input | ✅ redirects, byte-range seeking and 256 KiB rewind cache |
-| Public YouTube URLs | ✅ live HLS plus experimental muxed 360p/720p H.264/AAC playback for compatible uploads |
+| Public YouTube URLs | ✅ live HLS, and uploads as muxed MP4 or separate H.264/AAC streams (144p to 720p) |
 | Twitch live channels | 🧪 experimental: the controllers' **Twitch** button, with favourites, or `https://www.twitch.tv/<channel>`; **Chat** (`--twitch-chat`) shows the channel's chat under the picture on a native AGA full screen, and in a separate **MintVID chat** window on the Workbench screen with RTG, the AGA window modes and PiStorm (VideoCore, window) (closing that window turns chat off for the rest of the video). It is read-only and needs no account. **Emotes** (`--twitch-emotes`) adds the channel's Twitch emotes: they are fetched before playback, for up to a minute, and kept in the `Emotes` drawer. The chat window shows them on a Workbench deeper than 256 colours; elsewhere they stay as words; in software or with PiStorm VideoCore decoding. Small channels Twitch only streams at full size can't be played |
 | YouTube search | ✅ no-key ReAction and OS 3.0 GadTools browsers; All/Videos/Live/Shorts/Hashtags modes and native playback handoff |
 | Cinepak (CVID) decoder | ✅ ffmpeg-validated (AVI + MOV) |
@@ -516,17 +532,20 @@ remote service. `--hls-low` and the HLS quality ceilings still apply.
 The HTTP/HLS path accepts signed URLs up to 4095 bytes, since current YouTube
 manifest URLs can exceed the older 1 KiB media-URL limit.
 
-For ordinary uploads, the resolver also experiments with YouTube's muxed
-360p MP4 (`itag 18`) and, where still supplied, muxed 720p MP4 (`itag 22`).
-Those formats contain H.264 video and AAC audio together,
-so it can use MintVID's existing seekable HTTP/MP4 path without downloading or
-merging separate streams. Only a direct signed HTTPS Google Video URL is
-accepted; ciphered URLs and unresolved player `n` challenges are rejected.
-Selecting 720p, 1080p, or Best makes recorded playback try 720p first and fall
-back to 360p automatically. Low, 360p, and 480p retain the 360p muxed format.
-There is no standard muxed 480p or 1080p target here: dependable higher
-resolutions require separate adaptive video and audio streams and are deferred
-to the next phase.
+For ordinary uploads, the resolver uses either YouTube's muxed MP4 (H.264
+video and AAC audio in one file: 360p `itag 18` and, where still supplied,
+720p `itag 22`) or its separate H.264 video and AAC sound streams, which
+MintVID reads over two connections and plays together. 360p and 480p take the
+muxed MP4 when there is one. Low (144p) and 720p, 1080p and Best (720p) ask
+for the separate streams first; there is no 1080p target. Only direct signed
+HTTPS Google Video URLs are accepted; ciphered URLs and unresolved player `n`
+challenges are rejected.
+
+The separate streams need the anonymous visitor ID that comes with every watch
+page. MintVID keeps it in `ENVARC:MintVID.visitor`, as a browser keeps a
+cookie, which lets YouTube link the videos played with it; delete the file to
+reset it. YouTube cuts videos off after 30-40 seconds for some IDs. MintVID
+then drops the ID and says so, and playing the video again takes a new one.
 
 On classic 68040/060 hardware, successful H.264 decoding should not be read as
 a claim of smooth YouTube playback. A tested 68060 using AGA has managed around
@@ -534,7 +553,8 @@ a claim of smooth YouTube playback. A tested 68060 using AGA has managed around
 H.264 streaming target.
 
 This remains intentionally narrow: age/login/region-restricted videos, DRM,
-uploads without a usable muxed 360p/720p format, and private-schema changes can
+uploads without a usable H.264/AAC format, "made for kids" videos without a
+muxed MP4, and private-schema changes can
 all produce a clean unsupported error. YouTube can change these internal clients
 and responses, so the resolver may require maintenance.
 
