@@ -260,12 +260,8 @@ static void note_failure(mr_demux *d)
     if (d->failure[0]) return;
     if (d->kind == MR_CONTAINER_DASH && why && strstr(why, "403"))
         snprintf(d->failure, sizeof d->failure, "%s", d->minute_only
-                 ? "YouTube stopped sending this video (HTTP 403): only about "
-                   "its first minute was on offer this time"
-                 /* About one page load in four gets a session that is cut
-                  * off after 30-40 s; the next one usually is not. */
-                 : "YouTube stopped sending this video (HTTP 403). It cuts "
-                   "some sessions off at random: playing it again often works");
+                 ? "YouTube only offered the start of this video (HTTP 403)"
+                 : "YouTube cut this video off (HTTP 403). Play it again");
     else
         snprintf(d->failure, sizeof d->failure, "stream stopped early: %s",
                  why && *why ? why : "read failed");

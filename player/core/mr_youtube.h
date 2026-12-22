@@ -41,6 +41,13 @@ typedef enum mr_youtube_media_kind {
 
 #define MR_YOUTUBE_DASH_PREFIX "mrdash:"
 
+/* YouTube's anonymous visitor ID. Give the resolver the one kept from last
+ * time (NULL or "" for none); afterwards mr_youtube_last_visitor() is the one
+ * the video was opened with, or "" if none was needed. */
+#define MR_YOUTUBE_VISITOR_MAX 600
+void mr_youtube_set_visitor(const char *visitor);
+const char *mr_youtube_last_visitor(void);
+
 /* Pick the DASH pair from a player JSON reply: H.264 video in MP4 (144p
  * for Low, 720p when preferred and offered, else 360p, the nearest offered
  * otherwise) and AAC-LC sound. Exposed for deterministic host tests. */

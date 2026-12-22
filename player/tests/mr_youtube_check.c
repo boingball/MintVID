@@ -376,6 +376,21 @@ int main(int argc, char **argv)
                    mock_vision == (strncmp(q[i].want, "mrdash:", 7) == 0) && !mock_ios,
                    q[i].want);
         }
+        /* The kept visitor ID goes first; one that is refused gives way to
+         * the page's; a damaged one is never sent. */
+        base_options.hls_low = 1;
+        for (i = 0; i < 3; i++) {
+            static const char *const kept[] = {
+                "CgtWSVNJVE9S%3D%3D", "Refused%3D", "bad\"id" };
+            mock_vision = 0;
+            mr_youtube_set_visitor(kept[i]);
+            expect(mr_youtube_resolve_media(
+                       "https://www.youtube.com/watch?v=abcdefghijk",
+                       &base_options, out, sizeof out, &media_kind) &&
+                   !strcmp(mr_youtube_last_visitor(), "CgtWSVNJVE9S%3D%3D") &&
+                   mock_vision == (i == 1 ? 2 : 1), kept[i]);
+        }
+        mr_youtube_set_visitor(NULL);
         base_options.hls_low = 0;
         base_options.youtube_prefer_muxed = 0;
         base_options.hls_max_height = 360;

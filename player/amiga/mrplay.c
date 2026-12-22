@@ -47,6 +47,7 @@
 #include "mr_resume.h"
 #include "mintvid_version.h"
 #include "mr_tls_pref.h"
+#include "mr_visitor_file.h"
 
 MINTVID_DECLARE_VERSION(mrplay_version_tag, "mrplay");
 
@@ -3190,6 +3191,7 @@ int main(int argc, char **argv)
     }
     if (mr_youtube_is_url(media_path)) {
         printf("YouTube: resolving...\n");
+        mr_visitor_load();
         youtube_page_url = media_path;
         player_status(MR_PLAYER_STATE_OPENING, "",
                       "Resolving YouTube media...");
@@ -3216,7 +3218,10 @@ int main(int argc, char **argv)
         else if (youtube_kind == MR_YOUTUBE_MEDIA_PROGRESSIVE_720P)
             printf("YouTube: progressive 720p MP4 found\n");
         else if (youtube_kind == MR_YOUTUBE_MEDIA_DASH)
+        {
             printf("YouTube: separate video and sound streams found\n");
+            mr_visitor_save(mr_youtube_last_visitor());
+        }
         else
             printf("YouTube: progressive 360p MP4 found\n");
         /* A recorded YouTube URL is finite. The GUI enables
@@ -6370,6 +6375,10 @@ drain_decoded_output:
         const char *why = !quit ? mr_demux_failure(dx) : NULL;
         if (why) {
             printf("%s\n", why);
+            /* This visitor ID gets every video cut off: take a new one next
+             * time. */
+            if (*mr_youtube_last_visitor() && strstr(why, "403"))
+                mr_visitor_forget();
             player_status(MR_PLAYER_STATE_ERROR, codec->name, why);
         } else {
             player_status(MR_PLAYER_STATE_ENDED, codec->name, "stream ended");
