@@ -5,6 +5,45 @@
 #include <stdio.h>
 #include <string.h>
 
+const mr_iptv_country mr_iptv_countries[MR_IPTV_COUNTRIES] = {
+    {"United Kingdom", "UK"},
+    {"United States", "US"},
+    {"Argentina", "AR"},
+    {"Australia", "AU"},
+    {"Austria", "AT"},
+    {"Belgium", "BE"},
+    {"Brazil", "BR"},
+    {"Canada", "CA"},
+    {"Croatia", "HR"},
+    {"Czech Republic", "CZ"},
+    {"Denmark", "DK"},
+    {"Finland", "FI"},
+    {"France", "FR"},
+    {"Germany", "DE"},
+    {"Greece", "GR"},
+    {"Hungary", "HU"},
+    {"India", "IN"},
+    {"Ireland", "IE"},
+    {"Italy", "IT"},
+    {"Japan", "JP"},
+    {"Mexico", "MX"},
+    {"Netherlands", "NL"},
+    {"New Zealand", "NZ"},
+    {"Norway", "NO"},
+    {"Poland", "PL"},
+    {"Portugal", "PT"},
+    {"Romania", "RO"},
+    {"Slovakia", "SK"},
+    {"Slovenia", "SI"},
+    {"South Africa", "ZA"},
+    {"Spain", "ES"},
+    {"Sweden", "SE"},
+    {"Switzerland", "CH"},
+    {"Turkey", "TR"},
+    {"Ukraine", "UA"},
+    {"All", NULL},
+};
+
 void mr_iptv_init(mr_iptv_directory *d) { memset(d, 0, sizeof(*d)); }
 void mr_iptv_free(mr_iptv_directory *d) {
   size_t i;
@@ -15,6 +54,12 @@ void mr_iptv_free(mr_iptv_directory *d) {
   }
   free(d->channels);
   mr_iptv_init(d);
+}
+
+static int equal_ci(const char *a, const char *b) {
+  for (; *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++)
+    b++;
+  return *a == *b;
 }
 
 static int contains_ci(const char *s, const char *needle) {
@@ -43,7 +88,7 @@ int mr_iptv_channel_visible(const mr_iptv_channel *c, const mr_iptv_filter *f) {
     return 0;
   if (f && f->category && *f->category && strcmp(f->category, "All")) {
     for (i = 0; i < c->category_count; i++)
-      if (!strcmp(c->categories[i], f->category))
+      if (equal_ci(c->categories[i], f->category))
         category = 1;
     if (!category)
       return 0;

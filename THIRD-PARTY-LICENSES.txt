@@ -1,4 +1,4 @@
-MintVID 1.6.0 - third-party licence index
+MintVID 1.6.1 - third-party licence index
 =========================================
 
 MintVID's own source code is MIT-licensed. See LICENSE in the project root.

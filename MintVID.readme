@@ -2,7 +2,7 @@ Short:        Multi-codec video player and streamer
 Author:       Darren Banfi (boingball)
 Uploader:     boingball@gmail.com
 Type:         gfx/show
-Version:      1.6.0
+Version:      1.6.1
 Requires:     68030+, util/libs/AmiSSL-v5-OS3.lha (online), Emu68 (PiStorm)
 Architecture: m68k-amigaos >= 3.0.0
 
@@ -12,6 +12,17 @@ MintVID is a multi-codec video player for accelerated 68k Amigas, from
 68030-class ECS/AGA systems through 68040/060 machines to PiStorm/Emu68.
 It supports native chipset and RTG output, local files, HTTP/HTTPS, HLS,
 IPTV and public YouTube playback.
+
+WHAT'S NEW IN 1.6.1
+
+  - AmiSSL 5.1 or newer is enough. 1.6.0 and older asked for the very
+    latest one ("cannot initialise AmiSSL").
+  - IPTV: open an M3U channel list from the net or a local file with
+    Open URL, and choose from 35 countries.
+  - Downloads carry on after a lost connection, as on poor WiFi, and a
+    failed one says how far it got and why.
+  - An MP4 that cannot be streamed says why.
+  - The News and Entertainment filters work in the GadTools IPTV window.
 
 WHAT'S NEW IN 1.6.0
 

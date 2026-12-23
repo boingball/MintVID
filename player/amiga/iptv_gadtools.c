@@ -2,6 +2,7 @@
 #include "../core/mr_http.h"
 #include "../core/mr_play_options.h"
 #include "mr_external_pick.h"
+#include "mr_iptv_playlist.h"
 #include "../core/mr_source.h"
 #include "../iptv/mr_iptv.h"
 #include "mr_gui_menu.h"
@@ -80,6 +81,7 @@ typedef struct iptvgt {
     struct DateStamp last_click_ds;
     LONG last_click_index;
     int have_last_click;
+    int country_wait;
 } iptvgt;
 
 /* ~600ms at dos.library's 50 ticks/sec (3000 ticks/minute) - a reasonable
@@ -93,9 +95,12 @@ static ULONG ds_ticks(const struct DateStamp *ds)
          + (ULONG)ds->ds_Tick;
 }
 
-static STRPTR country_labels[]={(STRPTR)"United Kingdom",(STRPTR)"United States",
-                                (STRPTR)"All",NULL};
-static const char *country_codes[]={"UK","US",NULL};
+/* The last country is All: what an opened playlist is shown under. */
+#define COUNTRY_ALL (MR_IPTV_COUNTRIES-1)
+/* A Cycle gadget steps through the countries in between, and reading one from
+ * the cache takes a while: wait for the last click (200 ms each). */
+#define COUNTRY_TICKS 5
+static STRPTR country_labels[MR_IPTV_COUNTRIES+1];
 static STRPTR category_labels[]={(STRPTR)"All",(STRPTR)"News",
                                  (STRPTR)"Entertainment",NULL};
 static STRPTR debug_labels[]={(STRPTR)"Log: Off",(STRPTR)"Log: On",NULL};
@@ -219,7 +224,7 @@ static size_t rebuild(iptvgt *app)
     mr_iptv_filter filter;
     size_t i,shown=0;
     GT_GetGadgetAttrs(app->search,app->window,NULL,GTST_String,(ULONG)&search,TAG_DONE);
-    filter.country=country<3?country_codes[country]:NULL;
+    filter.country=country<=COUNTRY_ALL?mr_iptv_countries[country].code:NULL;
     filter.category=category_name(category);
     filter.search=search?(const char *)search:"";
     free_labels(app);
@@ -246,13 +251,14 @@ static int load_directory(iptvgt *app)
     size_t shown;
     cache_path(app,channels,sizeof(channels),"channels.json");
     cache_path(app,streams,sizeof(streams),"streams.json");
+    free_labels(app);               /* they point into the directory */
     mr_iptv_free(&app->directory); mr_iptv_init(&app->directory);
     if(!mr_iptv_load_country_files(&app->directory,channels,streams,
-                                   country<3?country_codes[country]:NULL)) {
+                                   country<=COUNTRY_ALL?mr_iptv_countries[country].code:NULL)) {
         snprintf(line,sizeof(line),"Could not load IPTV cache: %s",mr_iptv_last_error());
-        set_text(app,app->status,line); return 0;
+        rebuild(app); set_text(app,app->status,line); return 0;
     }
-    app->active=NULL; app->active_stream=0; shown=rebuild(app);
+    app->active=NULL; app->active_stream=0; app->country_wait=0; shown=rebuild(app);
     snprintf(line,sizeof(line),"Ready: %lu playable channels, %lu streams",
              (unsigned long)shown,(unsigned long)app->directory.matched_stream_count);
     set_text(app,app->status,line); return 1;
@@ -408,6 +414,41 @@ static void next_stream(iptvgt *app)
     else set_text(app,app->status,"Could not start the alternate stream.");
 }
 
+/* 0: a stream after all, so play it. */
+static int open_playlist(iptvgt *app, const char *where)
+{
+    mr_iptv_directory list; char line[300]; int opened;
+    mr_iptv_init(&list);
+    set_text(app,app->status,"Loading playlist...");
+    opened=mr_iptv_open_playlist(where,&list,line,sizeof(line));
+    if(opened<=0){
+        mr_iptv_free(&list);
+        if(!opened)set_text(app,app->status,line);
+        return !opened;
+    }
+    /* In place of the directory's channels, until a Country or Refresh brings
+     * those back. */
+    free_labels(app);mr_iptv_free(&app->directory);app->directory=list;
+    app->active=NULL;app->active_stream=0;app->country_wait=0;
+    GT_SetGadgetAttrs(app->country,app->window,NULL,GTCY_Active,COUNTRY_ALL,TAG_DONE);
+    GT_SetGadgetAttrs(app->category,app->window,NULL,GTCY_Active,0,TAG_DONE);
+    GT_SetGadgetAttrs(app->search,app->window,NULL,GTST_String,(ULONG)"",TAG_DONE);
+    snprintf(line,sizeof(line),"Playlist: %lu channel(s). Choose a Country to go back.",
+             (unsigned long)rebuild(app));
+    set_text(app,app->status,line);
+    return 1;
+}
+
+static void country_clicked(iptvgt *app)
+{
+    char line[80]; ULONG country=value(app,app->country,GTCY_Active);
+    if(!app->timer_running){load_directory(app);return;}
+    snprintf(line,sizeof(line),"Reading channels for %s...",
+             mr_iptv_countries[country<=COUNTRY_ALL?country:0].label);
+    set_text(app,app->status,line);
+    app->country_wait=COUNTRY_TICKS;
+}
+
 static void open_url(iptvgt *app)
 {
     STRPTR url=NULL; mr_iptv_stream stream;
@@ -415,6 +456,7 @@ static void open_url(iptvgt *app)
     memset(&stream,0,sizeof(stream));
     if(!url||strlen(url)>=sizeof(stream.url)){set_text(app,app->status,"Enter a valid URL first.");return;}
     strcpy(stream.url,url);
+    if(mr_iptv_is_playlist(stream.url)&&open_playlist(app,stream.url))return;
     if(start_stream(app,&stream))set_text(app,app->status,"Connecting to manual URL...");
     else set_text(app,app->status,"Could not start that URL.");
 }
@@ -474,6 +516,8 @@ static int window_open(iptvgt *app)
 {
     struct Gadget *g; struct NewWindow nw;
     int d,avail;
+    for(d=0;d<MR_IPTV_COUNTRIES;d++)
+        country_labels[d]=(STRPTR)mr_iptv_countries[d].label;
     app->screen=LockPubScreen(NULL);if(!app->screen)return 0;
     /* Short screens (a 640x256 or 672x267 PAL Workbench): the window is
      * WIN_H tall, so shrink the channel list - by at most LIST_SHRINK_MAX, it
@@ -560,12 +604,14 @@ int main(int argc,char **argv)
       if(signals&SIGBREAKF_CTRL_C)break;
       if(timermask&&(signals&timermask)){
         while(GetMsg(app.timer_port)) { }
-        app.timer_running=0;poll_status(&app);timer_start(&app);}
+        app.timer_running=0;poll_status(&app);
+        if(app.country_wait&&!--app.country_wait)load_directory(&app);
+        timer_start(&app);}
       while((msg=GT_GetIMsg(app.window->UserPort))!=NULL){ULONG cls=msg->Class;UWORD code=msg->Code;struct Gadget *gad=(struct Gadget *)msg->IAddress;UWORD id=gad?gad->GadgetID:0;GT_ReplyIMsg(msg);
         if(cls==IDCMP_CLOSEWINDOW)done=1;else if(cls==IDCMP_REFRESHWINDOW){GT_BeginRefresh(app.window);GT_EndRefresh(app.window,TRUE);}
         else if(cls==IDCMP_MENUPICK){int action=mr_gui_menu_action(&app.menu,code);if(action==MR_GUI_MENU_ABOUT)mr_gui_show_about(app.window,"IPTV GadTools edition (OS 3.0)");else if(action==MR_GUI_MENU_GUIDE)mr_gui_open_guide(&app.menu,app.window);else if(action==MR_GUI_MENU_TLS)mr_http_set_tls_max(MR_TLS_PREF_HTTP_MAX());else if(action==MR_GUI_MENU_QUIT)done=1;}
-        else if(cls==IDCMP_GADGETUP){if(id==G_CLOSE)done=1;else if(id==G_CHANNELS)channel_clicked(&app,code);else if(id==G_SEARCH||id==G_CATEGORY)rebuild(&app);else if(id==G_COUNTRY)load_directory(&app);
-          else if(id==G_REFRESH){if(refresh(&app))load_directory(&app);}else if(id==G_PLAY)play_selected(&app);else if(id==G_NEXT)next_stream(&app);
+        else if(cls==IDCMP_GADGETUP){if(id==G_CLOSE)done=1;else if(id==G_CHANNELS)channel_clicked(&app,code);else if(id==G_SEARCH||id==G_CATEGORY)rebuild(&app);else if(id==G_COUNTRY)country_clicked(&app);
+          else if(id==G_REFRESH){app.country_wait=0;if(refresh(&app))load_directory(&app);}else if(id==G_PLAY)play_selected(&app);else if(id==G_NEXT)next_stream(&app);
           else if(id==G_STOP)set_text(&app,app.status,stop_player()?"Playback stopped.":"No stream is playing.");else if(id==G_OPEN)open_url(&app);
           else if(id==G_DEBUG)app.debug_on=value(&app,app.debug,GTCY_Active)!=0;}
       }}rc=RETURN_OK;

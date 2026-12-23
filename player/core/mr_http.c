@@ -65,6 +65,7 @@
 #define HTTP_PRELOAD_LIMIT (512UL * 1024)
 #define HTTP_PRELOAD_RESUMES 32
 #define HTTP_BUFFERED_RESUMES 8
+#define HTTP_CHUNKED_RESTARTS 2
 /* Read-ahead / rewind window. Presentation-order delivery makes streaming
  * alternate reads between a file's video-chunk and audio-chunk regions, and the
  * proactive drain below keeps this window filled forward so playback runs from
@@ -320,6 +321,8 @@ typedef struct {
     int reused;                 /* this connection served an earlier fetch     */
     char open_host[HTTP_HOST_MAX];  /* where the open connection leads         */
     unsigned short open_port;
+    const char *read_end;       /* why the last read got nothing, or NULL      */
+    char read_end_text[40];
 } http_source;
 
 /* The connection of the last complete fetch, kept for the next one to the same
@@ -741,7 +744,11 @@ static int tls_open(http_source *h)
         mr_source_set_error("AmiSSL v5 is required for HTTPS");
         return 0;
     }
-    if (OpenAmiSSLTags(AMISSL_CURRENT_VERSION,
+    /* The oldest version that will do, not AMISSL_CURRENT_VERSION: that is the
+     * SDK's own release, and refused everyone who had not installed the very
+     * latest AmiSSL. Any OpenSSL 3 one has all that is used here, and
+     * amisslmaster still opens the newest installed. */
+    if (OpenAmiSSLTags(AMISSL_V3xx,
                        AmiSSL_InitAmiSSL, TRUE,
                        AmiSSL_UsesOpenSSLStructs, TRUE,
                        AmiSSL_GetAmiSSLBase, (ULONG)&AmiSSLBase,
@@ -749,7 +756,8 @@ static int tls_open(http_source *h)
                        AmiSSL_SocketBase, (ULONG)SocketBase,
                        AmiSSL_ErrNoPtr, (ULONG)&errno,
                        TAG_DONE) != 0) {
-        mr_source_set_error("cannot initialise AmiSSL");
+        mr_source_set_error("cannot initialise AmiSSL: version 5.1 or newer "
+                            "is needed");
         CloseLibrary(AmiSSLMasterBase);
         AmiSSLMasterBase = NULL;
         return 0;
@@ -1367,6 +1375,57 @@ static int net_write_all(http_source *h, const void *buf, size_t len)
     return 1;
 }
 
+/* Why a read got nothing: a lost download is otherwise impossible to tell
+ * apart from a report ("ended before completion") alone. */
+static void note_read_end(http_source *h, int n)
+{
+    long err = 0;
+#if MR_HTTP_HAVE_TLS
+    if (h->using_tls) {
+        int kind = SSL_get_error(h->ssl, n);
+        if (kind == SSL_ERROR_ZERO_RETURN) n = 0;
+        else if (kind == SSL_ERROR_WANT_READ) {
+            h->read_end = "no data for 20 seconds";
+            return;
+        } else if (kind != SSL_ERROR_SYSCALL) {
+            snprintf(h->read_end_text, sizeof h->read_end_text,
+                     "TLS error %d", kind);
+            h->read_end = h->read_end_text;
+            return;
+        }
+    }
+#endif
+    if (n < 0) err = connect_last_errno();
+    if (!err) h->read_end = "the connection was closed";
+    else if (err == EWOULDBLOCK || err == EAGAIN)
+        h->read_end = "no data for 20 seconds";
+    else {
+        snprintf(h->read_end_text, sizeof h->read_end_text,
+                 "network error %ld", err);
+        h->read_end = h->read_end_text;
+    }
+}
+
+/* "HTTP download stopped after 312 of 980 KB: no data for 20 seconds" */
+static void set_short_body_error(const http_source *h, const char *what,
+                                 size_t got)
+{
+    char text[192], size[64];
+    if (h->interrupted) {
+        mr_source_set_error("HTTP read interrupted");
+        return;
+    }
+    if (h->response_left_known)
+        snprintf(size, sizeof size, "%lu of %lu KB",
+                 (unsigned long)(got / 1024u),
+                 (unsigned long)(h->total_len / 1024u));
+    else
+        snprintf(size, sizeof size, "%lu KB", (unsigned long)(got / 1024u));
+    snprintf(text, sizeof text, "%s stopped after %s: %s", what, size,
+             h->read_end ? h->read_end : "the reply was cut short");
+    mr_source_set_error(text);
+}
+
 static int net_read_some(http_source *h, void *buf, size_t len)
 {
     int n;
@@ -1402,6 +1461,7 @@ static int net_read_some(http_source *h, void *buf, size_t len)
             if (ready < 0) return 0;
         }
         if (slices == 200) {
+            h->read_end = "no data for 20 seconds";
             mr_source_set_error("HTTP read timed out");
             return 0;
         }
@@ -1412,6 +1472,7 @@ static int net_read_some(http_source *h, void *buf, size_t len)
     else
 #endif
         n = (int)recv(h->sock, (char *)buf, amount, 0);
+    if (n <= 0) note_read_end(h, n);
     return n;
 }
 
@@ -2508,7 +2569,7 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
     http_source *h;
     unsigned char *buf = NULL;
     size_t total = 0, cap = 0, resume_offset = 0;
-    unsigned resumes = 0;
+    unsigned resumes = 0, restarts = 0;
     int ok = 0;
     clock_t fetch_start = 0, body_start = 0;
     if (out) *out = NULL;
@@ -2603,6 +2664,19 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
                 ++resumes;
                 continue;
             }
+            /* A chunked reply (YouTube's pages) has no length to resume in:
+             * ask for all of it again. */
+            if (!h->interrupted && !h->response_left_known && h->chunked &&
+                !h->chunk_done && restarts < HTTP_CHUNKED_RESTARTS) {
+                ++restarts;
+                mr_http_progress("Connection to %s lost, trying again...",
+                                 h->parsed_url.host);
+                if (begin_response(h, 0)) {
+                    total = resume_offset = 0;
+                    continue;
+                }
+                goto done;
+            }
             break;
         }
         /* one line per 32 KB is plenty for a status bar */
@@ -2615,7 +2689,7 @@ int mr_http_fetch_text_direct(const char *url, const mr_http_options *options,
     if (h->interrupted || !total ||
         (h->response_left_known && (h->response_left || total != h->total_len)) ||
         (!h->response_left_known && h->chunked && !h->chunk_done)) {
-        mr_source_set_error("HTTP text response ended before completion");
+        set_short_body_error(h, "HTTP text response", total);
         goto done;
     }
     buf[total] = '\0';
@@ -2740,7 +2814,7 @@ int mr_http_post_json_direct(const char *url, const mr_http_options *options,
     }
     if (!total || (h->response_left_known && h->response_left) ||
         (!h->response_left_known && h->chunked && !h->chunk_done)) {
-        mr_source_set_error("HTTP JSON response ended before completion");
+        set_short_body_error(h, "HTTP JSON response", total);
         goto done;
     }
     buf[total] = '\0';
@@ -2760,7 +2834,8 @@ int mr_http_download_file(const char *url, const char *path, size_t max_size)
     http_source *h;
     FILE *file = NULL;
     unsigned char buffer[16384];
-    size_t total = 0;
+    size_t total = 0, resume_offset = 0;
+    unsigned resumes = 0;
     int ok = 0;
     if (!url || !*url || strlen(url) >= HTTP_URL_MAX || !path || !*path ||
         !max_size) {
@@ -2786,7 +2861,21 @@ int mr_http_download_file(const char *url, const char *path, size_t max_size)
         if (total >= max_size) want = 1;
         else if (want > max_size - total) want = max_size - total;
         n = copy_response_bytes(h, buffer, want);
-        if (n <= 0) break;
+        if (n <= 0) {
+            /* 8 MB over a poor WiFi link: go on from here, as long as every
+             * connection brings something. */
+            if (!h->interrupted && h->response_left_known && h->response_left &&
+                total > resume_offset && resumes < HTTP_BUFFERED_RESUMES) {
+                resume_offset = total;
+                ++resumes;
+                mr_http_progress("Connection to %s lost, resuming at %lu KB",
+                                 h->parsed_url.host,
+                                 (unsigned long)(total / 1024u));
+                if (begin_response(h, total)) continue;
+                goto done;
+            }
+            break;
+        }
         if (total >= max_size || (size_t)n > max_size - total) {
             mr_source_set_error("HTTP download exceeds size limit");
             goto done;
@@ -2799,7 +2888,7 @@ int mr_http_download_file(const char *url, const char *path, size_t max_size)
     }
     if (!total || (h->response_left_known && h->response_left) ||
         (!h->response_left_known && h->chunked && !h->chunk_done)) {
-        mr_source_set_error("HTTP download ended before response completed");
+        set_short_body_error(h, "HTTP download", total);
         goto done;
     }
     if (fclose(file) != 0) {

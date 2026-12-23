@@ -5,9 +5,9 @@
  * $VER strings conventionally use version.revision rather than three-part
  * semantic versions, so the 1.6.x patch line remains Amiga version 1.6 while
  * MINTVID_VERSION carries the complete release number shown by the GUIs. */
-#define MINTVID_VERSION       "1.6.0"
+#define MINTVID_VERSION       "1.6.1"
 #define MINTVID_AMIGA_VERSION "1.6"
-#define MINTVID_VERSION_DATE  "22.12.2026"
+#define MINTVID_VERSION_DATE  "23.12.2026"
 
 #if defined(__GNUC__)
 #define MINTVID_VERSION_USED __attribute__((used))

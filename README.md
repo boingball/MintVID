@@ -35,6 +35,15 @@ Voodoo3/Permedia-class boards.
 
 ![MintVID playing an LGR YouTube video on AmigaOS](player/amiga/art/MintVID-YouTube.png)
 
+## What's new in 1.6.1
+
+- **AmiSSL 5.1 or newer is enough:** older versions of MintVID asked for the
+  very latest AmiSSL ("cannot initialise AmiSSL").
+- **IPTV:** open an M3U channel list from the net or a local file with
+  **Open URL**, and choose from 35 countries.
+- **Downloads carry on after a lost connection**, and a failed one says how
+  far it got and why. An MP4 that cannot be streamed says why, too.
+
 ## What's new in 1.6.0
 
 - **YouTube music videos play again:** YouTube stopped offering many videos
@@ -766,9 +775,10 @@ geo-blocked, or require request headers.
 The directory reader is bounded and retains only the metadata used for local
 country/category/search filtering.  Cached JSON is used immediately, refreshed
 after 24 hours, and replaced only after a complete download parses successfully;
-a failed refresh leaves the prior cache intact.  Manual HTTP/HTTPS media URLs,
-M3U8 playlists, and simple `#EXTM3U` lists use the normal MintVID URL/player
-pipeline.  Playback still depends on the existing demuxers and codecs. HLS
+a failed refresh leaves the prior cache intact.  Manual HTTP/HTTPS media URLs
+and M3U8 streams use the normal MintVID URL/player pipeline. An M3U channel
+list, by URL (`.m3u`, or a provider's `type=m3u` link) or as a local file, fills
+the channel list instead, until a Country or Refresh is chosen.  Playback still depends on the existing demuxers and codecs. HLS
 prefers supported low-resolution variants (maximum width 640 by default), and
 cannot make DRM, login-only, unsupported-codec, or dead streams playable.
 
@@ -782,8 +792,8 @@ Cached JSON is processed incrementally with a 16 KiB buffer. Only the selected
 country is held in RAM; unrelated global streams are validated and discarded.
 Changing country rebuilds the compact directory from cache without downloading
 the API files again. Each channel retains at most four preferred stream URLs.
-Country filtering uses the directory's own codes (`UK` for United Kingdom and
-`US` for United States), rather than deriving ISO codes from display labels.
+Country filtering uses the directory's own codes (`UK` for United Kingdom, not
+`GB`), rather than deriving ISO codes from display labels.
 
 Per-stream `Referer` and `User-Agent` values are retained by the IPTV model and
 passed as typed, bounded `mrplay` options. They follow redirects, HLS variant

@@ -1,5 +1,39 @@
 # MintVID changelog
 
+## 1.6.1 - unreleased
+
+Fixes from user reports.
+
+### Added
+
+- **M3U channel lists in the IPTV browsers.** Type the address of an M3U list
+  or the name of a local file (`Work:TV/it.m3u`) in the URL field and press
+  Open URL: its channels fill the list, where Search and Category work as
+  usual. A Country or Refresh brings the directory back. The user agent and
+  referrer that a list gives for a channel are used.
+- **35 countries in the IPTV browsers' Country list**, up from two. The GadTools
+  one waits a second after the last click before it reads the channels, so
+  stepping through the list is quick.
+
+### Fixed
+
+- **AmiSSL 5.1 or newer is enough.** The programs asked for exactly the AmiSSL
+  release they were built with, so every older one, even 5.25, ended in
+  "cannot initialise AmiSSL".
+- **Downloads survive a lost connection.** The IPTV directory (12 MB) goes on
+  where it stopped, and a page sent without its length, as YouTube's search
+  results are, is asked for again. If it still fails, the message says how far
+  it got and why, for example "stopped after 312 of 7928 KB: no data for 20
+  seconds", in place of "ended before completion".
+- **An MP4 that cannot be streamed says why**: its index (`moov`) is at the
+  end and the server cannot seek, or the server gives no length. The second
+  kind used to open and show nothing.
+- The News and Entertainment filters of the GadTools IPTV browser found no
+  channels.
+- M3U lists: options after `#EXTM3U`, names with a comma, and more than one
+  group are read, and a channel without a `tvg-name` no longer takes the
+  next one's.
+
 ## 1.6.0 - 2026-12-22
 
 ### Added
