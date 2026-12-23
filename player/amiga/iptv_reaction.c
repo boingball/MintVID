@@ -6,6 +6,7 @@
 #include "../core/mr_http.h"
 #include "../core/mr_play_options.h"
 #include "mr_external_pick.h"
+#include "mr_iptv_playlist.h"
 #include "../core/mr_source.h"
 #include "../iptv/mr_iptv.h"
 #include "mr_player_status.h"
@@ -109,21 +110,13 @@ enum {
   G_CLOSE
 };
 
-typedef struct {
-  const char *label;
-  const char *iptv_code;
-} iptv_country_choice;
-
-static const iptv_country_choice country_choices[] = {
-    {"United Kingdom", "UK"},
-    {"United States", "US"},
-    {"All", NULL},
-};
+/* The list's last country is All: what an opened playlist is shown under. */
+#define COUNTRY_ALL (MR_IPTV_COUNTRIES - 1)
 
 static const char *country_code(ULONG selected) {
-  if (selected >= sizeof(country_choices) / sizeof(country_choices[0]))
+  if (selected >= MR_IPTV_COUNTRIES)
     selected = 0;
-  return country_choices[selected].iptv_code;
+  return mr_iptv_countries[selected].code;
 }
 
 static int open_classes(void) {
@@ -856,10 +849,9 @@ int main(int argc, char **argv) {
   if (!open_classes())
     goto cleanup;
   for (country_choice_index = 0;
-       country_choice_index <
-       sizeof(country_choices) / sizeof(country_choices[0]);
+       country_choice_index < MR_IPTV_COUNTRIES;
        country_choice_index++)
-    if (!add_chooser(&countries, country_choices[country_choice_index].label))
+    if (!add_chooser(&countries, mr_iptv_countries[country_choice_index].label))
       goto cleanup;
   if (!add_chooser(&categories, "All") || !add_chooser(&categories, "News") ||
       !add_chooser(&categories, "Entertainment"))
@@ -868,7 +860,7 @@ int main(int argc, char **argv) {
   cache_ready = choose_cache_dir(cache_error, sizeof(cache_error));
   refresh_attempted = cache_ready && !cache_is_fresh();
   loaded =
-      cache_ready ? load_cache(&directory, country_choices[0].iptv_code) : 0;
+      cache_ready ? load_cache(&directory, country_code(0)) : 0;
   if (loaded) {
     rebuild_nodes(&channel_nodes, &directory, "", 0, 0);
     report_list_fast_ram();
@@ -938,7 +930,7 @@ int main(int argc, char **argv) {
   category_label = (Object *)NewObject(LABEL_GetClass(), NULL, LABEL_Text,
                                        (ULONG) "Category", TAG_DONE);
   url_label = (Object *)NewObject(LABEL_GetClass(), NULL, LABEL_Text,
-                                  (ULONG) "Manual URL", TAG_DONE);
+                                  (ULONG) "URL or M3U", TAG_DONE);
   if (!refresh_button || !play_button || !next_button || !stop_button ||
       !open_button || !debug_button || !close_button ||
       !search_label || !country_label || !category_label || !url_label)
@@ -997,7 +989,7 @@ int main(int argc, char **argv) {
     SetGadgetAttrs((struct Gadget *)next_button, window, NULL, GA_Disabled,
                    TRUE, TAG_DONE);
     if (!refresh_cache(refresh_error, sizeof(refresh_error), status, window,
-                       country_choices[0].iptv_code, &refreshed_directory)) {
+                       country_code(0), &refreshed_directory)) {
       set_status(status, window, refresh_error);
     } else {
       SetGadgetAttrs((struct Gadget *)channels, window, NULL,
@@ -1019,7 +1011,7 @@ int main(int argc, char **argv) {
                      loaded ? FALSE : TRUE, TAG_DONE);
       snprintf(status_text, sizeof(status_text),
                "Ready: %lu playable %s channels; %lu streams matched",
-               (unsigned long)selected, country_choices[0].iptv_code,
+               (unsigned long)selected, country_code(0),
                (unsigned long)directory.matched_stream_count);
       set_status(status, window, status_text);
     }
@@ -1156,6 +1148,51 @@ int main(int argc, char **argv) {
                              : "Debug log off");
       } else if ((result & WMHI_GADGETMASK) == G_OPEN_URL) {
         GetAttr(STRINGA_TextVal, url, (ULONG *)&text);
+        if (text && mr_iptv_is_playlist((char *)text)) {
+          int opened;
+          set_status(status, window, "Loading playlist...");
+          Delay(1);
+          opened = mr_iptv_open_playlist((char *)text, &refreshed_directory,
+                                         refresh_error, sizeof(refresh_error));
+          if (!opened) {
+            mr_iptv_free(&refreshed_directory);
+            set_status(status, window, refresh_error);
+            continue;
+          }
+          if (opened > 0) {
+            /* In place of the directory's channels, until a Country or
+             * Refresh brings those back. */
+            country_index = COUNTRY_ALL;
+            SetGadgetAttrs((struct Gadget *)country, window, NULL,
+                           CHOOSER_Selected, country_index, TAG_DONE);
+            SetGadgetAttrs((struct Gadget *)search, window, NULL,
+                           STRINGA_TextVal, (ULONG) "", TAG_DONE);
+            SetGadgetAttrs((struct Gadget *)category, window, NULL,
+                           CHOOSER_Selected, 0, TAG_DONE);
+            SetGadgetAttrs((struct Gadget *)channels, window, NULL,
+                           LISTBROWSER_Labels, ~0UL, TAG_DONE);
+            free_nodes(&channel_nodes);
+            active_channel = NULL;
+            active_stream = 0;
+            mr_iptv_free(&directory);
+            directory = refreshed_directory;
+            mr_iptv_init(&refreshed_directory);
+            loaded = 1;
+            selected = rebuild_nodes(&channel_nodes, &directory, "",
+                                     country_index, 0);
+            SetGadgetAttrs((struct Gadget *)channels, window, NULL,
+                           LISTBROWSER_Labels, (ULONG)&channel_nodes, TAG_DONE);
+            SetGadgetAttrs((struct Gadget *)play_button, window, NULL,
+                           GA_Disabled, FALSE, TAG_DONE);
+            SetGadgetAttrs((struct Gadget *)next_button, window, NULL,
+                           GA_Disabled, FALSE, TAG_DONE);
+            snprintf(status_text, sizeof(status_text),
+                     "Playlist: %lu channel(s). Choose a Country to go back.",
+                     (unsigned long)selected);
+            set_status(status, window, status_text);
+            continue;
+          }
+        }
         if (mr_master_options_apply(&play_options)) {
           mr_play_options_summary(&play_options, playback_text,
                                   sizeof(playback_text));

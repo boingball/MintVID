@@ -185,6 +185,19 @@ static void note_failure(mr_demux *d)
                  why && *why ? why : "read failed");
 }
 
+/* An MP4 that would not open, in words someone can act on. */
+static void set_mp4_open_error(mr_source *source)
+{
+    if (mr_source_is_streaming(source))
+        mr_source_set_error("this server gives no file length, so only "
+                            "fragmented MP4 plays from it");
+    else if (strstr(mr_source_last_error(), "byte-range"))
+        mr_source_set_error("MP4 index (moov) is at the end and this server "
+                            "cannot seek: use a faststart MP4");
+    else
+        mr_source_set_error("unsupported or malformed MP4");
+}
+
 mr_demux *mr_demux_open_file_ex(const char *path,
                                 const struct mr_http_options *options)
 {
@@ -249,6 +262,7 @@ mr_demux *mr_demux_open_file_ex(const char *path,
     }
     d->kind = kind;
     d->owned_source = source;
+    mr_source_set_error("");                /* nothing left from before     */
 
     if (kind == MR_CONTAINER_AVI)
         st = mr_avi_open_source(&d->u.avi, source, end);
@@ -266,11 +280,17 @@ mr_demux *mr_demux_open_file_ex(const char *path,
         st = mr_mkv_open_source(&d->u.mkv, source, end);
     else
         st = mr_ts_open_source(&d->u.ts, source, end);
+    /* An ordinary MP4 without its length opens, but no pictures follow. */
+    if (st == MR_OK && kind == MR_CONTAINER_FMP4 &&
+        mr_source_is_streaming(source) && !d->u.fmp4.video_track.count)
+        st = MR_EFORMAT;
     if (st != MR_OK) {
         if (kind == MR_CONTAINER_TS)
             set_ts_open_error(&d->u.ts);
-        else if (st != MR_EUNSUPPORTED || kind != MR_CONTAINER_FMP4)
+        else if (kind != MR_CONTAINER_FMP4 && kind != MR_CONTAINER_MOV)
             mr_source_set_error("unsupported or malformed streamed container");
+        else if (st != MR_EUNSUPPORTED || kind != MR_CONTAINER_FMP4)
+            set_mp4_open_error(source);
         if (kind == MR_CONTAINER_AVI) mr_avi_close(&d->u.avi);
         else if (kind == MR_CONTAINER_MOV) mr_mov_close(&d->u.mov);
         else if (kind == MR_CONTAINER_FMP4) mr_fmp4_close(&d->u.fmp4);

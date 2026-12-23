@@ -87,7 +87,7 @@ static size_t directory_bytes(const mr_iptv_directory *directory) {
   return bytes;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
   mr_iptv_directory d;
   size_t ids[8];
   int channel_index;
@@ -195,6 +195,68 @@ int main(void) {
   assert(!mr_iptv_parse_m3u(&d, "bad", 3));
   assert(d.channel_count == 1);
   mr_iptv_free(&d);
+  {
+    /* As iptv-org and IPTV providers write them. */
+    const char *list =
+        "#EXTM3U x-tvg-url=\"https://epg.test/a,b.xml\"\r\n"
+        "#EXTINF:-1 tvg-id=\"A.it\" group-title=\"News;Public\",Uno, due\r\n"
+        "#EXTVLCOPT:http-referrer=https://ref.test/\r\n"
+        "#EXTVLCOPT:http-user-agent=Agent 1.0 (x)\r\n"
+        "https://a.test/a.m3u8\r\n"
+        "#EXTINF:-1 group-title=\"One, two\",No id\n"
+        "https://b.test/b.m3u8\n"
+        "#EXTINF:-1 tvg-id=\"C.it\" tvg-name=\"Tre\" "
+        "http-user-agent=\"Agent 2\",Other\nhttp://c.test/c.ts\n"
+        "#EXTINF:-1 tvg-id=\"D.it\",Dash\nhttps://d.test/d.mpd\n";
+    mr_iptv_filter news = {NULL, "news", ""};
+    mr_iptv_init(&d);
+    assert(mr_iptv_parse_m3u(&d, list, strlen(list)));
+    assert(d.channel_count == 3);
+    assert(!strcmp(d.channels[0].id, "A.it"));
+    assert(!strcmp(d.channels[0].name, "Uno, due"));
+    assert(d.channels[0].category_count == 2);
+    assert(!strcmp(d.channels[0].categories[1], "Public"));
+    assert(!strcmp(d.channels[0].streams[0].url, "https://a.test/a.m3u8"));
+    assert(!strcmp(d.channels[0].streams[0].http_referrer, "https://ref.test/"));
+    assert(!strcmp(d.channels[0].streams[0].user_agent, "Agent 1.0 (x)"));
+    /* Nothing from the channels before or after. */
+    assert(!strcmp(d.channels[1].id, "No id"));
+    assert(!strcmp(d.channels[1].name, "No id"));
+    assert(!strcmp(d.channels[1].categories[0], "One, two"));
+    assert(!d.channels[1].streams[0].http_referrer[0]);
+    assert(!d.channels[1].streams[0].user_agent[0]);
+    assert(!strcmp(d.channels[2].name, "Tre"));
+    assert(!strcmp(d.channels[2].streams[0].user_agent, "Agent 2"));
+    assert(mr_iptv_filter_channels(&d, &news, NULL, 0) == 1);
+    mr_iptv_free(&d);
+    assert(!mr_iptv_parse_m3u(&d, "#EXTM3U8\n", 9));
+
+    assert(mr_iptv_is_playlist("Work:TV/it.m3u"));
+    assert(mr_iptv_is_playlist("RAM:List.M3U8"));
+    assert(mr_iptv_is_playlist("https://iptv.test/countries/it.m3u"));
+    assert(mr_iptv_is_playlist("http://p.test/get.php?u=a&type=m3u_plus"));
+    assert(!mr_iptv_is_playlist("https://a.test/live.m3u8"));
+    assert(!mr_iptv_is_playlist("https://a.test/it.mp4?x=.m3u"));
+    assert(!mr_iptv_is_playlist("Work:film.mp4"));
+    assert(!mr_iptv_is_playlist(""));
+    assert(mr_iptv_is_hls("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na\n", 40));
+    assert(!mr_iptv_is_hls(list, strlen(list)));
+    assert(!strcmp(mr_iptv_countries[0].code, "UK"));
+    assert(!mr_iptv_countries[MR_IPTV_COUNTRIES - 1].code);
+    if (argc > 1) { /* a real list, to look at */
+      static char text[4 << 20];
+      FILE *f = fopen(argv[1], "rb");
+      size_t n = f ? fread(text, 1, sizeof(text), f) : 0, i;
+      if (f)
+        fclose(f);
+      assert(mr_iptv_parse_m3u(&d, text, n));
+      for (i = 0; i < d.channel_count; i++)
+        printf("%s|%s|%s|%s|%s\n", d.channels[i].id, d.channels[i].name,
+               d.channels[i].category_count ? d.channels[i].categories[0] : "",
+               d.channels[i].streams[0].url, d.channels[i].streams[0].user_agent);
+      mr_iptv_free(&d);
+    }
+  }
   {
     /* Names are display text for Latin-1 fonts; ids and URLs keep bytes. */
     const char *um =

@@ -730,13 +730,14 @@ check-audio: mr_emotes_check mr_audio_check mr_ac3_check mr_aac_decim_check mr_a
 	./mr_mpeg1_decim_check tests/assets/test_mp2_stereo.ts
 	./mr_mpeg1_decim_synth_check
 
-check-http: mr_decode mr_youtube_check mr_source_buffer_check
+check-http: mr_decode mr_youtube_check mr_source_buffer_check mr_http_lost_check
 	@test -d tests/assets/ref_mpeg2_ts \
 	    && test -d tests/assets/ref_h264_high \
 	    && test -d tests/assets/ref_mp42 \
 	    || sh tests/gen_assets.sh
 	sh tests/run_http_check.sh ./mr_decode http
 	python3 tests/check_http_range_keep.py ./mr_decode
+	python3 tests/check_http_lost.py ./mr_http_lost_check ./mr_decode
 	$(MAKE) mr_dash_check mr_dash_check_mrberry
 	python3 tests/check_dash_pair.py ./mr_dash_check ./mr_dash_check_mrberry
 
@@ -752,6 +753,11 @@ DASH_CHECK_CC = $(CC) -O1 -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
 mr_dash_check: tests/mr_dash_check.c $(addprefix core/,$(DASH_CHECK_CORE)) $(HEADERS)
 	$(DASH_CHECK_CC) -Icore -o $@ tests/mr_dash_check.c \
 	    $(addprefix core/,$(DASH_CHECK_CORE)) -lm
+
+mr_http_lost_check: tests/mr_http_lost_check.c core/mr_http.c core/mr_source.c \
+                    core/mr_hls.c core/mr_youtube.c core/mr_twitch.c
+	$(CC) $(CFLAGS) -o $@ tests/mr_http_lost_check.c core/mr_http.c core/mr_source.c \
+	    core/mr_hls.c core/mr_youtube.c core/mr_twitch.c
 
 mr_dash_check_mrberry: tests/mr_dash_check.c $(addprefix core/,$(DASH_CHECK_CORE)) \
                        $(HEADERS) $(wildcard ../pistorm/mrberry/core/*)
@@ -813,7 +819,7 @@ clean:
 	      mr_mpeg1_audio_time_check_base.out mr_mpeg1_audio_time_check_skip.out
 	rm -f mr_h264_m68k_check
 	rm -f mr_h264_mc_degrade_check
-	rm -rf mr_dash_check mr_dash_check_mrberry build/dash_check_mrberry
+	rm -rf mr_http_lost_check mr_dash_check mr_dash_check_mrberry build/dash_check_mrberry
 	rm -f mr_iptv_check mr_youtube_check mr_youtube_search_check mr_source_buffer_check
 	rm -rf $(HOSTOBJ)
 

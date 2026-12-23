@@ -73,7 +73,18 @@ int mr_iptv_parse_stream_channel_object(const char *json, size_t length,
                                         char *channel_id,
                                         size_t channel_id_size, char *error,
                                         size_t error_size);
+/* A channel list. The channels have no country. */
 int mr_iptv_parse_m3u(mr_iptv_directory *, const char *, size_t);
+/* Is this file or URL, by its name, such a list? A ".m3u8" URL is not: that is
+ * a stream. A ".m3u" one may still be, so ask mr_iptv_is_hls() of its text. */
+int mr_iptv_is_playlist(const char *where);
+int mr_iptv_is_hls(const char *data, size_t len);
+/* The Country lists, United Kingdom first and All (code NULL) last. */
+typedef struct {
+  const char *label, *code;     /* the directory's codes: UK, not GB */
+} mr_iptv_country;
+#define MR_IPTV_COUNTRIES 36
+extern const mr_iptv_country mr_iptv_countries[MR_IPTV_COUNTRIES];
 int mr_iptv_channel_visible(const mr_iptv_channel *, const mr_iptv_filter *);
 size_t mr_iptv_filter_channels(const mr_iptv_directory *,
                                const mr_iptv_filter *, size_t *, size_t);
